@@ -11,7 +11,7 @@ This tool scans your table folders, shows you exactly what it found, and copies 
 1. Extract the zip to a new folder and run `Start.cmd`. It compiles locally with the Windows .NET Framework compiler and launches.
 2. Point it at your Tables folder and your shared VPinMAME folder.
 3. Click **Scan folders**. Scanning changes nothing.
-4. Tables split into two groups: **NEEDS DOING** and **WHAT'S ALREADY THERE - nothing to do**.
+4. Tables split into two groups: **NEEDS DOING** and **WHAT'S ALREADY THERE**. No labels on the tables, just the two groups.
 5. Click any table to preview what would be added. Green means new. Right-click or double-click any item to open its location in Explorer.
 6. Check the tables you want, click **Review copy**, read the confirmation, then copy.
 
@@ -19,10 +19,12 @@ This tool scans your table folders, shows you exactly what it found, and copies 
 
 - Scanning changes nothing.
 - Existing files are never replaced, moved or deleted. Originals stay in place.
-- Only checked tables can change, and only after review.
+- Only checked tables can change, and only after review. Highlighting a table does not select it.
 - A backup of shared PinMAME can be made before copying. It is on by default.
 - Close VPX before copying.
 - If the script does not clearly identify a game, no files are guessed for that table.
+- FlexDMD and other display identifiers are not ROM names and never trigger a missing-ROM warning. Only the PinMAME Controller's game name counts.
+- **Flag missing ROMs** is off by default. Turn it on before scanning if you want a note when a ROM is not found in the folders searched. The ROM check itself stays, because the tool needs the game name to find the right cfg, nvram, color and altsound files.
 
 ## Notes
 

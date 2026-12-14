@@ -62,6 +62,7 @@ public class Plan {
 }
 public class Engine {
  public string Tables,Shared,Music;
+ public bool FlagMissingRom=true;
  public List<Plan> Plans=new List<Plan>();
  public List<string> Messages=new List<string>();
  public static readonly StringComparer CI=StringComparer.OrdinalIgnoreCase;
@@ -74,8 +75,8 @@ public class Engine {
    catch(FileNotFoundException){}catch(DirectoryNotFoundException){}
   }return true;
  }
- public Engine(string tables,string shared,string music){
-  Tables=Path.GetFullPath(tables);Shared=Path.GetFullPath(shared);Music=music;
+ public Engine(string tables,string shared,string music,bool flagMissingRom=true){
+  Tables=Path.GetFullPath(tables);Shared=Path.GetFullPath(shared);Music=music;FlagMissingRom=flagMissingRom;
   if(String.IsNullOrWhiteSpace(tables)||String.IsNullOrWhiteSpace(shared))throw new Exception("Choose both folders.");if(!Directory.Exists(Tables)||!Directory.Exists(Shared)||!Directory.Exists(J(Shared,"roms")))throw new Exception("Select your Tables folder and the shared emulator folder containing roms.");
   if(!Safe(Tables)||!Safe(Shared)||CI.Equals(Tables,Shared))throw new Exception("Use separate physical folders without junctions.");
   foreach(string f in new[]{J(Shared,"VPMAlias.txt"),J(Shared,"alias.txt"),J(Shared,"..","VPMAlias.txt")}.Distinct(CI)){
@@ -125,27 +126,96 @@ public class Engine {
    if(deep)Pack(p,d,J(to,Path.GetFileName(d)),type,depth+1,deep);
   }
  }
- void Fallback(Plan p,string script,string reason){
+ void LocalRomsPresent(Plan p){
   string roms=J(p.Folder,"pinmame","roms");
-  string[] local=Directory.Exists(roms)?Directory.GetFiles(roms,"*.zip"):new string[0];
-  if(local.Length>0){foreach(string f in local)p.Present.Add(f);return;}
-  if(!Regex.IsMatch(script,@"(?i)loadvpm|cgamename|controller\.|vpinmame|pinmame"))return;
-  p.Warn(reason);
+  if(Directory.Exists(roms))foreach(string f in Directory.GetFiles(roms,"*.zip"))p.Present.Add(f);
+ }
+ class GameIdScan{
+  public List<string> Values=new List<string>();
+  public bool Dynamic,PinMame;
+ }
+ static string StripComment(string line){
+  bool inString=false;
+  for(int i=0;i<line.Length;i++){
+   char c=line[i];
+   if(c=='"'){
+    if(inString&&i+1<line.Length&&line[i+1]=='"'){i++;continue;}
+    inString=!inString;
+   }else if(c=='\''&&!inString)return line.Substring(0,i);
+  }
+  return line;
+ }
+ // A .GameName only names a ROM when it belongs to the PinMAME Controller.
+ // FlexDMD, UltraDMD and other display objects also have a .GameName, and
+ // theirs is just a display identifier. It must never trigger a ROM check.
+ static GameIdScan ScanGameIds(string script){
+  var scan=new GameIdScan();
+  var withStack=new List<string>();
+  var objects=new Dictionary<string,string>(CI);
+  foreach(string raw in Regex.Split(script,"\r\n|\n|\r")){
+   string line=StripComment(raw).Trim();
+   if(line=="")continue;
+   if(Regex.IsMatch(line,@"(?i)^end[ \t]+with\b")){
+    if(withStack.Count>0)withStack.RemoveAt(withStack.Count-1);
+    continue;
+   }
+   var withMatch=Regex.Match(line,@"(?i)^with[ \t]+(.+)$");
+   if(withMatch.Success){withStack.Add(withMatch.Groups[1].Value.Trim());continue;}
+   // Remember what each object variable actually is. Creating a
+   // VPinMAME.Controller proves nothing by itself: some FlexDMD tables
+   // create one and never give it a game name.
+   var created=Regex.Match(line,@"(?i)^(?:set[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*CreateObject[ \t]*\([ \t]*""([^""]+)""");
+   if(created.Success)objects[created.Groups[1].Value]=created.Groups[2].Value;
+   // A call, not the Sub LoadVPM declaration some FlexDMD tables carry.
+   if(Regex.IsMatch(line,@"(?i)^(?:call[ \t]+)?loadvpm\b"))scan.PinMame=true;
+   var m=Regex.Match(line,@"(?i)^(?:(?:private|public|const|dim|static|set)[ \t]+)*(cGameName|[A-Za-z_][A-Za-z0-9_]*\.GameName|\.GameName)[ \t]*=[ \t]*(.+)$");
+   if(!m.Success)continue;
+   string target=m.Groups[1].Value;
+   string expr=m.Groups[2].Value.Trim();
+   bool isController=false;
+   if(!CI.Equals(target,"cGameName")){
+    string owner=CI.Equals(target,".GameName")
+     ?(withStack.Count>0?withStack[withStack.Count-1]:"")
+     :target.Substring(0,target.Length-".GameName".Length);
+    string progId;
+    // If we know what the variable is, believe that over its name: a
+    // Controller variable can hold a B2S.Server or VPROC.Controller.
+    isController=objects.TryGetValue(owner,out progId)
+     ?CI.Equals(progId,"VPinMAME.Controller")
+     :CI.Equals(owner,"Controller");
+    if(!isController)continue; // FlexDMD / UltraDMD / other display ID, not a ROM
+   }
+   if(isController)scan.PinMame=true;
+   var literal=Regex.Match(expr,@"^""([^""\r\n]+)""$");
+   if(literal.Success){
+    if(!scan.Values.Contains(literal.Groups[1].Value,CI))scan.Values.Add(literal.Groups[1].Value);
+   }else if(!CI.Equals(expr,"cGameName")){
+    scan.Dynamic=true;
+   }
+  }
+  return scan;
  }
  public void Inspect(Plan p,string file){
   if(!Safe(file))throw new Exception("Linked table skipped");
   string side=Path.ChangeExtension(file,".vbs");
   if(File.Exists(side)){p.Warn("External VBS override. Review manually.");return;}
   string s=Reader.Script(file);
-  string assignment=@"(?im)^[ \t]*(?:(?:private|public|const|dim|static|set)[ \t]+)*(?:cGameName|(?:Controller)?\.GameName)[ \t]*=[ \t]*";
-  var vals=Regex.Matches(s,assignment+@"""([^""\r\n]+)""[ \t]*(?:'[^\r\n]*)?\r?$").Cast<Match>().Select(m=>m.Groups[1].Value).Distinct(CI).ToArray();
-  if(vals.Length!=1||!Valid(vals[0])){if(vals.Length>1){p.Warn("Multiple game IDs");return;}Fallback(p,s,"No unambiguous static game ID");return;}
-  p.Id=vals[0];
+  var ids=ScanGameIds(s);
+  if(ids.Dynamic){p.Warn("Dynamic game selection");return;}
+  if(ids.Values.Count>1){p.Warn("Multiple game IDs");return;}
+  if(ids.Values.Count==0){
+   LocalRomsPresent(p);
+   if(ids.PinMame&&p.Present.Count==0)p.Warn("No unambiguous static game ID");
+   return;
+  }
+  p.Id=ids.Values[0];
+  if(!Valid(p.Id)){p.Warn("No unambiguous static game ID");return;}
   if(Regex.IsMatch(s,@"(?im)^[^'\r\n]*(?:Spike2UseVPMU\s*=\s*(?:True|1)|spike2\.vbs|VPMUnleashed)")){p.Warn("VPMU / Spike 2. Separate setup required.");return;}
-  if(!Regex.IsMatch(s,@"(?im)^[ \t]*(?:call[ \t]+)?(?:loadvpm\b|(?:controller)?\.gamename[ \t]*=)")){Fallback(p,s,"No confirmed PinMAME use");return;}
-  foreach(Match m in Regex.Matches(s,assignment+@"([^\r\n']*)")){
-   string expr=m.Groups[1].Value.Trim();
-   if(!CI.Equals(expr,"\""+p.Id+"\"")&&!CI.Equals(expr,"cGameName")){p.Warn("Dynamic game selection");return;}
+  if(!ids.PinMame){
+   // Only a cGameName and/or a display identifier. No PinMAME use was
+   // confirmed, so there is no ROM to look for and nothing to flag.
+   LocalRomsPresent(p);
+   return;
   }
   string a=J(p.Folder,"pinmame","alias.txt");
   p.Rom=mapping.ContainsKey(p.Id)?mapping[p.Id]:p.Id;
@@ -161,7 +231,7 @@ public class Engine {
   }
   string archive=J("roms",p.Rom+".zip"),local=J(p.Folder,"pinmame",archive);
   string source=J(Shared,archive);
-  if(!File.Exists(local)&&!File.Exists(source)){p.Warn("Missing "+archive);return;}
+  if(!File.Exists(local)&&!File.Exists(source)){if(FlagMissingRom)p.Warn("Missing "+archive);return;}
   if(alias&&!File.Exists(a)&&File.Exists(J(Shared,"roms",p.Id+".zip"))){p.Warn("Both an alias and a direct ROM exist");return;} string selected=File.Exists(local)?local:source;
   if(!Safe(selected)||new FileInfo(selected).Length==0){p.Warn("Empty or linked ROM");return;}
   foreach(string folder in new[]{"pinmame","pinmame\\roms","pinmame\\nvram","pinmame\\cfg","altsound","medias","music","serum","vni"}){
@@ -272,7 +342,7 @@ public class Engine {
   if(p.Status=="Current")b.AppendLine("No file additions identified. Gameplay has not been tested.");
   if(p.Status=="Color")b.AppendLine("Color only. Optional display files. The table may already play fine. Verify your existing color setup before selecting.");
   if(p.Status=="Alias")b.AppendLine("Alias only. The only missing piece is the local alias.txt. Tables that already have a local alias count as Current.");
-  if(p.Status=="Unknown")b.AppendLine("Can't tell from the script, so no files were guessed. If the folder already has its pinmame files and the table plays, leave it alone.");
+  if(p.Status=="Unknown")b.AppendLine("The script does not clearly identify a game, so no files were guessed. If the folder already has its pinmame files and the table plays, leave it alone.");
   if(!p.Selectable && p.Notes.Count>0)b.AppendLine("Copy disabled. Identification or setup needs a manual look.");
   foreach(Item i in p.Ops)b.AppendLine(i.Kind+" from  "+(i.From??i.Value??"")).AppendLine("       to  "+i.To);
   foreach(string file in p.Present.Distinct())b.AppendLine("Already present  "+file);
@@ -310,6 +380,7 @@ public class Helper : Form {
  }
  TreeView pick,source,dest;
  CheckBox extras;
+ CheckBox flagMissing;
  Plan selected;
  HashSet<Plan> checkedPlans=new HashSet<Plan>();
  bool restoringChecks;
@@ -321,7 +392,7 @@ public class Helper : Form {
   return t;
  }
  public Helper(){
-  Text="VPXVRC Tool   /   VPX Migration Assistant   0.19 preview";
+  Text="VPXVRC Tool   /   VPX Migration Assistant   0.26 preview";
   Font=new Font("Segoe UI",10);ClientSize=new Size(1130,713);AutoScroll=true;
   BackColor=Color.FromArgb(16,35,53);ForeColor=Color.White;
   Add(new Label(),20,10,800,34,"VPX    /    Preview your table folders").Font=new Font("Segoe UI",16,FontStyle.Bold);
@@ -333,7 +404,9 @@ public class Helper : Form {
   search=(TextBox)Add(new TextBox(),20,171,287,28,"");
   search.TextChanged+=delegate{if(!busy)Filter();};
   Add(new Label(),315,174,230,26,"Search by table or ROM");
-  extras=(CheckBox)Add(new CheckBox(),560,169,349,30,"Include color files and aliases");StyleToggle(extras,Color.SeaGreen);
+  extras=(CheckBox)Add(new CheckBox(),560,169,180,30,"Color + aliases");StyleToggle(extras,Color.SeaGreen);
+  flagMissing=(CheckBox)Add(new CheckBox(),747,169,175,30,"Flag missing ROMs");flagMissing.Checked=false;StyleToggle(flagMissing,Color.DarkOrange);
+  flagMissing.CheckedChanged+=delegate{if(engine!=null)status.Text="Missing-ROM flag changed. Scan again to apply it.";};
   extras.CheckedChanged+=delegate{Preview();UpdateCopyButton();};extras.Checked=true;
   Btn(930,166,180,"Technical details",delegate{
    using(var f=new Form{Text="Scan details",Width=850,Height=550}){
@@ -396,7 +469,7 @@ public class Helper : Form {
   };
   dest.BeforeExpand+=delegate(object sender,TreeViewCancelEventArgs e){try{LoadChildren(e.Node);}catch(Exception ex){status.Text=ex.Message;e.Cancel=true;}};
   status=(Label)Add(new Label(),20,567,1090,48,"Choose your folders above, then scan. Scanning changes nothing.");
-  backup=(CheckBox)Add(new CheckBox(),20,624,705,32,"Back up shared PinMAME before copying. Originals stay in place.");StyleToggle(backup,Color.Firebrick);
+  backup=(CheckBox)Add(new CheckBox(),20,624,705,32,"Back up shared PinMAME before copying. Originals stay in place.");backup.Checked=true;StyleToggle(backup,Color.Firebrick);
   copy=Btn(760,622,350,"Review copy",Copy);copy.Enabled=false;copy.BackColor=Color.FromArgb(0,150,150);
   Add(new Label(),20,669,1070,30,"Only checked tables can change, after review. Right-click or double-click any item to open its location. No files are moved or replaced.");
   FormClosing+=delegate(object o,FormClosingEventArgs e){e.Cancel=busy;};
@@ -453,12 +526,6 @@ public class Helper : Form {
   copy.Text=tables>0?"Review copy ("+tables+" tables, "+files+" files)":"Review copy";
   copy.Enabled=!busy&&files>0;
  }
- static string DisplayStatus(Plan p){
-  if(p.Status=="Ready")return "Needs files";
-  if(p.Status=="Color")return "Color only";
-  if(p.Status=="Alias")return "Alias only";
-  return "Nothing to do";
- }
  IEnumerable<TreeNode> AllNodes(TreeNodeCollection nodes){
   foreach(TreeNode n in nodes){
    yield return n;
@@ -470,20 +537,20 @@ public class Helper : Form {
   string q=search.Text.Trim();
   var groups=new[]{
    new{Title="NEEDS DOING",Tip="These tables have files that can be added. Check the ones you want, then review.",Match=new Func<Plan,bool>(x=>x.Status=="Ready"||x.Status=="Color"||x.Status=="Alias"),Color=Color.FromArgb(0,150,150)},
-   new{Title="WHAT'S ALREADY THERE - nothing to do",Tip="Everything else. These tables already have what they need, or there is nothing safe to add. Click one to see what is in its folder.",Match=new Func<Plan,bool>(x=>x.Status!="Ready"&&x.Status!="Color"&&x.Status!="Alias"),Color=Color.Gray}
+   new{Title="WHAT'S ALREADY THERE",Tip="Tables with nothing to add. Click one to see why.",Match=new Func<Plan,bool>(x=>x.Status!="Ready"&&x.Status!="Color"&&x.Status!="Alias"),Color=Color.Gray}
   };
   pick.BeginUpdate();
   try{
    foreach(var g in groups){
     var plans=engine.Plans.Where(x=>g.Match(x))
-     .Where(x=>(x.Name+" "+x.Id+" "+x.Rom+" "+x.Status+" "+DisplayStatus(x)).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0)
+     .Where(x=>(x.Name+" "+x.Id+" "+x.Rom+" "+x.Status+" "+String.Join(" ",x.Notes)).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0)
      .OrderBy(x=>x.Status=="Ready"?0:x.Status=="Color"?1:x.Status=="Alias"?2:3).ThenBy(x=>x.Name).ToList();
     if(plans.Count==0)continue;
     var group=pick.Nodes.Add(g.Title,g.Title+"  ("+plans.Count+")",0,0);
     group.Tag="group";group.ToolTipText=g.Tip;
     group.NodeFont=new Font("Segoe UI",10,FontStyle.Bold);group.ForeColor=g.Color;
     foreach(Plan plan in plans){
-     var n=group.Nodes.Add(plan.Folder,"["+DisplayStatus(plan)+"]  "+plan.Name,0,0);
+     var n=group.Nodes.Add(plan.Folder,plan.Name,0,0);
      n.Tag=plan;n.ToolTipText=plan.Folder;
      restoringChecks=true;n.Checked=checkedPlans.Contains(plan);restoringChecks=false;
     }
@@ -514,7 +581,8 @@ public class Helper : Form {
   if(reason=="No confirmed PinMAME use")return "This table may not use a ROM. The script did not confirm one.";
   if(reason=="No unambiguous static game ID")return "The script does not identify a single game. No ROM was guessed.";
   if(reason=="Review dynamic music")return "The script chooses music while playing. Its filenames could not be verified.";
-  if(reason.StartsWith("Missing roms"))return reason+". Verify the ROM name and shared folder.";
+  if(reason.StartsWith("Missing music:"))return reason+" was not found in the music folder the tool searched. Nothing was copied for this table.";
+  if(reason.StartsWith("Missing "))return reason+" was not found in this table folder or the shared roms folder the tool searched. If the table plays, the ROM is somewhere the tool did not look, or an alias points to it. Nothing was copied for this table.";
   return reason;
  }
  void Preview(){
@@ -552,7 +620,7 @@ public class Helper : Form {
     source.Nodes.Add(p.Notes.Count>0?"Nothing proposed - here is why:":"No files to add");
     foreach(string n in p.Notes)source.Nodes.Add(Explain(n));
     if(p.Notes.Count==0&&p.Present.Count>0)source.Nodes.Add("Already in this table folder: "+p.Present.Count+" file(s)");
-    status.Text=summary+"\r\n"+(p.Status=="Unknown"?"Can't tell from the script, so no files were guessed. If this folder already has its pinmame files and the table plays, leave it alone. "+String.Join("  ",p.Notes.Select(Explain)):p.Notes.Count>0?"Copy paused. "+String.Join("  ",p.Notes.Select(Explain)):p.Ops.Count>0&&!extras.Checked?"Optional color or alias files are hidden. Turn on Include color files and aliases above to review them. Nothing is selected for copying.":"No standard files to add. Existing files stay in place. Gameplay has not been tested.");
+    status.Text=summary+"\r\n"+(p.Notes.Count>0?"Nothing to add here. "+String.Join("  ",p.Notes.Select(Explain)):p.Ops.Count>0&&!extras.Checked?"Optional color or alias files are hidden. Turn on Include color files and aliases above to review them. Nothing is selected for copying.":"No standard files to add. Existing files stay in place. Gameplay has not been tested.");
    }
   }catch(Exception ex){shown.Clear();status.Text=ex.Message;}
   UpdateCopyButton();
@@ -560,11 +628,11 @@ public class Helper : Form {
  void Scan(){
   checkedPlans.Clear();ResetView();search.Clear();engine=null;report="";summary="";Lock(true);
   try{
-   var e=new Engine(tables.Text.Trim(),shared.Text.Trim(),music.Text.Trim());
+   var e=new Engine(tables.Text.Trim(),shared.Text.Trim(),music.Text.Trim(),flagMissing.Checked);
    e.Scan(delegate(string name){status.Text="Reading "+name;Application.DoEvents();});
    engine=e;
    int need=e.Plans.Count(p=>p.Status=="Ready"||p.Status=="Color"||p.Status=="Alias");
-   summary=e.Plans.Count+" tables scanned. "+need+" need doing. "+(e.Plans.Count-need)+" already there, nothing to do. Scanning changed nothing.";
+   summary=e.Plans.Count+(e.Plans.Count==1?" table":" tables")+" scanned. "+need+(need==1?" needs":" need")+" doing. "+(e.Plans.Count-need)+" already there, nothing to add. Scanning changed nothing.";
    report=summary+Environment.NewLine+String.Join(Environment.NewLine,e.Messages)+Environment.NewLine+String.Join(Environment.NewLine,e.Plans.Select(p=>Engine.Details(p)));
    Filter();
   }finally{Lock(false);}
@@ -583,10 +651,8 @@ public class Helper : Form {
     var ops=VisibleOps(plan).ToArray();
     if(ops.Length>0)jobs.Add(new KeyValuePair<Plan,Item[]>(plan,ops));
    }
-  }else if(selected!=null&&shown.Count>0){
-   jobs.Add(new KeyValuePair<Plan,Item[]>(selected,shown.ToArray()));
   }
-  if(jobs.Count==0){MessageBox.Show(checkedPlans.Count>0?"The checked table(s) have nothing safe to add right now. Current tables need no files, and Unknown or Review tables stay paused.":"Check at least one table, or click a Ready table first.");return;}
+  if(jobs.Count==0){MessageBox.Show(checkedPlans.Count>0?"The checked table(s) have nothing safe to add right now. Current tables need no files, and Unknown or Review tables stay paused.":"Check at least one table first. Highlighting a table does not select it for copying.");return;}
   var skipped=checkedPlans.Where(x=>VisibleOps(x).Count==0).OrderBy(x=>x.Name).ToList();
   int totalFiles=jobs.Sum(j=>j.Value.Length);
   string paths=(skipped.Count>0?"SKIPPED, nothing safe to add for these checked table(s):\r\n"+String.Join(Environment.NewLine,skipped.Select(x=>"["+x.Status+"]  "+x.Name))+"\r\n\r\n":"")
