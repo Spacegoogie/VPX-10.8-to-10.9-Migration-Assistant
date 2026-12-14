@@ -1,5 +1,9 @@
 # VPXVRC Tool / VPX Migration Assistant
 
+**Version 0.26 beta**
+
+Download: green **Code** button above, then **Download ZIP**. Extract it and run `Start.cmd`.
+
 A Windows helper for moving a Visual Pinball X collection from the 10.8 shared-folder layout to the 10.9 per-table folder layout.
 
 In 10.8, ROMs, nvram, cfg, color files and more lived once in a shared VPinMAME folder. In 10.9, each table folder carries its own files: `pinmame/roms`, `pinmame/nvram`, `pinmame/cfg`, `vni/<rom>`, `serum/<rom>`, `altsound`, `medias`, `music`.
@@ -8,7 +12,7 @@ This tool scans your table folders, shows you exactly what it found, and copies 
 
 ## How it works
 
-1. Extract the zip to a new folder and run `Start.cmd`. It compiles locally with the Windows .NET Framework compiler and launches.
+1. Extract the downloaded zip to a new folder and run `Start.cmd`. It compiles locally with the Windows .NET Framework compiler and launches.
 2. Point it at your Tables folder and your shared VPinMAME folder.
 3. Click **Scan folders**. Scanning changes nothing.
 4. Tables split into two groups: **NEEDS DOING** and **WHAT'S ALREADY THERE**. No labels on the tables, just the two groups.
