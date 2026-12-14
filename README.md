@@ -1,42 +1,32 @@
-# VPX 10.8 to 10.9 Migration Assistant
-### Spacegoogie • Windows x64 • 0.2 beta
+# VPXVRC Tool / VPX Migration Assistant
 
-Bring shared PinMAME files into individual VPX 10.9 table folders. Preview every proposed path before copying. The app reads local files and has no network client, updater, telemetry or game downloads.
+A Windows helper for moving a Visual Pinball X collection from the 10.8 shared-folder layout to the 10.9 per-table folder layout.
 
-## First run
+In 10.8, ROMs, nvram, cfg, color files and more lived once in a shared VPinMAME folder. In 10.9, each table folder carries its own files: `pinmame/roms`, `pinmame/nvram`, `pinmame/cfg`, `vni/<rom>`, `serum/<rom>`, `altsound`, `medias`, `music`.
 
-1. Extract the ZIP and open VPX-Migration-Assistant.exe. Use a normal Windows account with write access to your table folders. The executable is unsigned. The C# source is included for review. Run Build.cmd to compile locally with the 64-bit .NET Framework compiler.
-2. Choose the parent Tables folder, the shared emulator folder containing roms, and optionally your shared Music folder. The paths shown at startup are examples. Close VPX before copying.
-3. Click **Scan folders**. Newest folders appear first. Click a row to inspect paths. Save a text report to keep the whole preview, including skipped loose files. Reports include local paths. Redact them before sharing.
-4. Tick one **Ready** row, click **Copy selected**, then confirm. Save the results before scanning again. Play the table, exit and reopen it. Confirm which files loaded before changing any shared folders.
-5. For a batch, filter by table, game ID, ROM or status. **Select ready** selects only visible Ready rows. Filtering clears hidden selections. Re-scan after adding tables. There is no background service or permanent inventory.
+This tool scans your table folders, shows you exactly what it found, and copies only what is missing into each table folder. Originals stay in place. Existing files are never replaced.
 
-## Reading the results
+## How it works
 
-- **Ready** means at least one file can be added. It does not certify that the table will play.
-- **Folders** means only empty standard directories are missing. Tick these manually if wanted.
-- **Current** means the scan has no new actions. Existing file contents are not audited.
-- **Review** blocks automatic copying for this table. The preview can still show tentative matches.
-- **Steps** counts folders and files. **MB** estimates extra storage. Each table gets its own copies.
+1. Extract the zip to a new folder and run `Start.cmd`. It compiles locally with the Windows .NET Framework compiler and launches.
+2. Point it at your Tables folder and your shared VPinMAME folder.
+3. Click **Scan folders**. Scanning changes nothing.
+4. Tables split into two groups: **NEEDS DOING** and **WHAT'S ALREADY THERE - nothing to do**.
+5. Click any table to preview what would be added. Green means new. Right-click or double-click any item to open its location in Explorer.
+6. Check the tables you want, click **Review copy**, read the confirmation, then copy.
 
-## Optional backup
+## Safety rules
 
-Tick the checkbox at the bottom before copying to save a separate copy of the entire selected shared VPinMAME directory. Choose a separate local drive or folder outside all three inputs. Close VPX first and leave the source unchanged. A large library may take significant time and disk space. Each copied file is SHA-256 verified. If the backup fails, table copying stops and a partial backup may remain marked .incomplete. Save the results report for the path.
+- Scanning changes nothing.
+- Existing files are never replaced, moved or deleted. Originals stay in place.
+- Only checked tables can change, and only after review.
+- A backup of shared PinMAME can be made before copying. It is on by default.
+- Close VPX before copying.
+- If the script does not clearly identify a game, no files are guessed for that table.
 
-The original stays in place in either mode. This backup covers the files and directories under the selected shared emulator folder only. It excludes external music, table folders, registry settings and other locations. It is not a full system snapshot. The program never uninstalls VPinMAME or upgrades the VPX player.
+## Notes
 
-## Scope
+- Color files: `.pal`/`.vni` go to `vni/<rom>`, Serum `.cROMc` files go to `serum/<rom>`. The old shared `altcolor` folder is read as a source. Color files already in `pinmame/altcolor` count as done.
+- This is a beta. Scan first, look at the preview, and try one table before copying everything.
 
-Place one .vpx file in each direct child of Tables. Loose tables, nested collections, .vpz packages, multi-table folders, linked folders, external script overrides and tables without an unambiguous supported game ID need individual attention. The tool reads GameStg/GameData through Windows structured storage and never runs table scripts.
-
-The preview uses static game names, PinMAME indicators, shared VPMAlias.txt and alias.txt mappings, and local pinmame/alias.txt. It checks for a nonempty ZIP by name. It does not validate the ROM version, contents or rights. Use your own files.
-
-Matching files can include game ZIPs, game-specific CFG and NVRAM, selected AltSound formats, Serum and PAL/VNI files, and simple literal PlayMusic paths. Aliased state and packs are matched by requested ID to keep variants separate. Dynamic references, PAC colorizations, VPMU, PuP packs, custom scripts and other special setups may require manual work. This utility does not install VPX or plugins, move tables, download ROMs, repair existing aliases or modify table scripts.
-
-## Safety and testing
-
-Keep a separate backup. Existing destinations are skipped. New files are staged beside the destination and verified before being renamed. Copies use SHA-256 and generated aliases are compared as text. A failed batch can leave verified files and partial temporary files in place. Save the report and review the affected table before retrying.
-
-Built for Windows x64 with .NET Framework 4.8. Beta tests covered read-only collection scanning, isolated copy and repeat runs, literal backslash errors in aliases and a Spike 2 table. Different installations may use different layouts. Please report issues with the VPX build, anonymized paths, expected action and actual result. Do not attach ROMs or game files.
-
-Independent community project by Spacegoogie. Thanks to all VPX contributors.
+By SpaceGoogie / VPXVRC. VPX in VR: https://youtube.com/@VPXVRC and https://reddit.com/r/VPXVRC

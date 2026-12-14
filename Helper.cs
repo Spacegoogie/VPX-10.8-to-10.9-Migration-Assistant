@@ -49,7 +49,15 @@ public class Plan {
  public List<string> Notes=new List<string>();
  public int Kept; public DateTime Created;
  public long Bytes {get{return Ops.Sum(o=>o.Size);}}
- public string Status {get{return Notes.Count>0?"Review":Ops.Count==0?"Current":Ops.All(x=>x.Kind=="Folder")?"Folders":"Ready";}}
+ public List<string> Present=new List<string>();
+ public bool Selectable {get{return Status=="Ready"||Status=="Color"||Status=="Alias";}}
+ public string Status {get{
+  if(Notes.Count>0)return Notes.All(n=>n=="No confirmed PinMAME use"||n=="No unambiguous static game ID")?"Unknown":"Review";
+  if(Ops.Count==0)return "Current";
+  if(Ops.All(i=>i.Kind=="Alias"))return "Alias";
+  if(Ops.All(i=>new[]{"vni","serum"}.Any(d=>i.To.StartsWith(Path.Combine(Folder,d)+"\\",StringComparison.OrdinalIgnoreCase))))return "Color";
+  return "Ready";
+ }}
  public void Warn(string s){if(!Notes.Contains(s))Notes.Add(s);}
 }
 public class Engine {
@@ -89,7 +97,7 @@ public class Engine {
    try{
     if(!Safe(d)){Messages.Add("Link skipped: "+d);continue;}
     var files=Directory.GetFiles(d,"*.vpx").Where(x=>CI.Equals(Path.GetExtension(x),".vpx")).ToArray();
-    if(files.Length==0)continue;
+    if(files.Length==0){Messages.Add("No VPX file in folder, skipped: "+Path.GetFileName(d));continue;}
     Plan p=new Plan{Name=Path.GetFileName(d),Folder=d,Created=Directory.GetCreationTimeUtc(d)};Plans.Add(p);show(p.Name);
     if(files.Length!=1){p.Warn("Multiple VPX files. Inspect manually.");continue;}
     try{Inspect(p,files[0]);}catch(Exception e){p.Ops.Clear();p.Warn(e.Message);}
@@ -98,20 +106,31 @@ public class Engine {
  }
  void FileOp(Plan p,string src,string relative,string val=null){
   string dest=J(p.Folder,relative);
-  if(File.Exists(dest)){if(!Safe(dest))p.Warn("Linked destination: "+relative);p.Kept++;return;}
+  if(File.Exists(dest)){if(!Safe(dest))p.Warn("Linked destination: "+relative);p.Present.Add(dest);p.Kept++;return;}
   if(p.Ops.Any(o=>CI.Equals(o.To,dest)))return;
   if(Directory.Exists(dest)||!Safe(dest)||src!=null&&!Safe(src)){p.Warn("Path conflict or link: "+relative);return;}
   if(src!=null&&!File.Exists(src))return;
   p.Ops.Add(new Item{Kind=src==null?"Alias":"Copy",To=dest,From=src,Value=val,Size=src==null?val.Length:new FileInfo(src).Length});
  }
- void Pack(Plan p,string from,string to,string type,int depth=0){
+ void Pack(Plan p,string from,string to,string type,int depth=0,bool deep=true){
   if(!Directory.Exists(from)||!Safe(from)||depth>10)return;
   foreach(string f in Directory.GetFiles(from)){
    string ext=Path.GetExtension(f).ToLowerInvariant();
    if(!Regex.IsMatch(ext,type))continue;
+   if(depth>0&&File.Exists(J(p.Folder,Path.GetDirectoryName(to),Path.GetFileName(f))))continue;
    FileOp(p,f,J(to,Path.GetFileName(f)));
   }
-  foreach(string d in Directory.GetDirectories(from))Pack(p,d,J(to,Path.GetFileName(d)),type,depth+1);
+  foreach(string d in Directory.GetDirectories(from)){
+   if(CI.Equals(Path.GetFileName(d),"Backup"))continue;
+   if(deep)Pack(p,d,J(to,Path.GetFileName(d)),type,depth+1,deep);
+  }
+ }
+ void Fallback(Plan p,string script,string reason){
+  string roms=J(p.Folder,"pinmame","roms");
+  string[] local=Directory.Exists(roms)?Directory.GetFiles(roms,"*.zip"):new string[0];
+  if(local.Length>0){foreach(string f in local)p.Present.Add(f);return;}
+  if(!Regex.IsMatch(script,@"(?i)loadvpm|cgamename|controller\.|vpinmame|pinmame"))return;
+  p.Warn(reason);
  }
  public void Inspect(Plan p,string file){
   if(!Safe(file))throw new Exception("Linked table skipped");
@@ -120,10 +139,10 @@ public class Engine {
   string s=Reader.Script(file);
   string assignment=@"(?im)^[ \t]*(?:(?:private|public|const|dim|static|set)[ \t]+)*(?:cGameName|(?:Controller)?\.GameName)[ \t]*=[ \t]*";
   var vals=Regex.Matches(s,assignment+@"""([^""\r\n]+)""[ \t]*(?:'[^\r\n]*)?\r?$").Cast<Match>().Select(m=>m.Groups[1].Value).Distinct(CI).ToArray();
-  if(vals.Length!=1||!Valid(vals[0])){p.Warn(vals.Length>1?"Multiple game IDs":"No unambiguous static game ID");return;}
+  if(vals.Length!=1||!Valid(vals[0])){if(vals.Length>1){p.Warn("Multiple game IDs");return;}Fallback(p,s,"No unambiguous static game ID");return;}
   p.Id=vals[0];
   if(Regex.IsMatch(s,@"(?im)^[^'\r\n]*(?:Spike2UseVPMU\s*=\s*(?:True|1)|spike2\.vbs|VPMUnleashed)")){p.Warn("VPMU / Spike 2. Separate setup required.");return;}
-  if(!Regex.IsMatch(s,@"(?im)^[ \t]*(?:call[ \t]+)?(?:loadvpm\b|(?:controller)?\.gamename[ \t]*=)")){p.Warn("No confirmed PinMAME use");return;}
+  if(!Regex.IsMatch(s,@"(?im)^[ \t]*(?:call[ \t]+)?(?:loadvpm\b|(?:controller)?\.gamename[ \t]*=)")){Fallback(p,s,"No confirmed PinMAME use");return;}
   foreach(Match m in Regex.Matches(s,assignment+@"([^\r\n']*)")){
    string expr=m.Groups[1].Value.Trim();
    if(!CI.Equals(expr,"\""+p.Id+"\"")&&!CI.Equals(expr,"cGameName")){p.Warn("Dynamic game selection");return;}
@@ -148,7 +167,7 @@ public class Engine {
   foreach(string folder in new[]{"pinmame","pinmame\\roms","pinmame\\nvram","pinmame\\cfg","altsound","medias","music","serum","vni"}){
    string path=J(p.Folder,folder);
    if(!Safe(path)||File.Exists(path))throw new Exception("Unsafe folder "+folder);
-   if(!Directory.Exists(path))p.Ops.Add(new Item{Kind="Folder",To=path});
+   // Create parent folders only when writing a selected file.
   }
   FileOp(p,source,J("pinmame",archive));
   if(alias)FileOp(p,null,@"pinmame\alias.txt",p.Id+","+p.Rom);
@@ -160,8 +179,14 @@ public class Engine {
   Pack(p,J(Shared,"altsound",id),J("altsound",id),@"^\.(csv|ini|txt|wav|mp3|ogg|flac|xml|json|aiff|aif)$");
   foreach(string kind in new[]{"serum","vni"}){
    string filter=kind=="serum"?@"^\.crom[a-z]*$":@"^\.(pal|vni)$";
-   Pack(p,J(Shared,kind,id),J(kind,id),filter);
-   Pack(p,J(Shared,"altcolor",id),J(kind,id),filter);
+   string legacy=J(p.Folder,"pinmame","altcolor",id);
+   if(Directory.Exists(legacy)&&Directory.GetFiles(legacy).Any(f=>Regex.IsMatch(Path.GetExtension(f).ToLowerInvariant(),filter))){
+    foreach(string f in Directory.GetFiles(legacy))p.Present.Add(f);
+   }else{
+    Pack(p,J(p.Folder,"altcolor",id),J(kind,id),filter,0,false);
+    Pack(p,J(Shared,kind,id),J(kind,id),filter,0,false);
+    Pack(p,J(Shared,"altcolor",id),J(kind,id),filter,0,false);
+   }
   }
   string color=J(Shared,"altcolor",id);
   if(Directory.Exists(color)&&Safe(color)&&Directory.GetFiles(color,"*.pac").Length>0)p.Warn("PAC color needs manual review");
@@ -169,7 +194,7 @@ public class Engine {
    var song=Regex.Match(m.Groups[1].Value,@"^\s*\(?\s*""([^""]+)""\s*(?:\)|,|$)");
    string track=song.Groups[1].Value.Replace('/','\\');
    if(!song.Success||track.Split('\\').Any(n=>n==""||n=="."||n==".."||n.EndsWith(" ")||n.EndsWith(".")||n.IndexOfAny(Path.GetInvalidFileNameChars())>=0)||!Regex.IsMatch(track,@"(?i)\.(mp3|ogg|wav|flac)$")){p.Warn("Review dynamic music");continue;}
-   if(File.Exists(J(p.Folder,"music",track)))continue;
+   if(File.Exists(J(p.Folder,"music",track))){p.Present.Add(J(p.Folder,"music",track));continue;}
    if(String.IsNullOrEmpty(Music)||!File.Exists(J(Music,track)))p.Warn("Missing music: "+track);
    else FileOp(p,J(Music,track),J("music",track));
   }
@@ -244,19 +269,26 @@ public class Engine {
  public static string Details(Plan p){
   var b=new StringBuilder();b.AppendLine(p.Name+"   |   "+p.Status+"   |   Game "+p.Id+"   |   ROM "+p.Rom);
   foreach(string s in p.Notes)b.AppendLine("Review: "+s);
-  foreach(Item i in p.Ops)b.AppendLine(i.Kind+"  "+(i.From??i.Value??"")+"  ->  "+i.To);
-  b.AppendLine("Existing file matches skipped: "+p.Kept);return b.ToString();
+  if(p.Status=="Current")b.AppendLine("No file additions identified. Gameplay has not been tested.");
+  if(p.Status=="Color")b.AppendLine("Color only. Optional display files. The table may already play fine. Verify your existing color setup before selecting.");
+  if(p.Status=="Alias")b.AppendLine("Alias only. The only missing piece is the local alias.txt. Tables that already have a local alias count as Current.");
+  if(p.Status=="Unknown")b.AppendLine("Can't tell from the script, so no files were guessed. If the folder already has its pinmame files and the table plays, leave it alone.");
+  if(!p.Selectable && p.Notes.Count>0)b.AppendLine("Copy disabled. Identification or setup needs a manual look.");
+  foreach(Item i in p.Ops)b.AppendLine(i.Kind+" from  "+(i.From??i.Value??"")).AppendLine("       to  "+i.To);
+  foreach(string file in p.Present.Distinct())b.AppendLine("Already present  "+file);
+  return b.ToString();
  }
 }
 
 
 public class Helper : Form {
- TextBox tables,shared,music,details,search;
+ TextBox tables,shared,music,search;
  Label status;
- DataGridView grid=new DataGridView();
+
  Engine engine;
- Button scan,copy,save,all,clear;
+ Button scan,copy;
  string report="";
+ string summary="";
  bool busy;
  CheckBox backup;
  Control Add(Control c,int x,int y,int w,int h,string s){
@@ -264,93 +296,309 @@ public class Helper : Form {
  }
  Button Btn(int x,int y,int w,string name,Action a){
   var b=(Button)Add(new Button(),x,y,w,34,name);b.FlatStyle=FlatStyle.Flat;b.FlatAppearance.BorderSize=0;
-  b.BackColor=Color.FromArgb(35,69,98);b.ForeColor=Color.White;
+  b.BackColor=Color.FromArgb(58,110,160);b.ForeColor=Color.White;
   b.Click+=delegate{if(!busy)try{a();}catch(Exception ex){MessageBox.Show(ex.Message,"VPX 10.8 to 10.9 Migration Assistant");}};return b;
  }
  TextBox PathBox(int y,string label,string value){
   Add(new Label(),20,y+5,152,26,label);
   var t=(TextBox)Add(new TextBox(),173,y,641,30,value);
-  t.TextChanged+=delegate{if(!busy){grid.Rows.Clear();engine=null;report="";if(status!=null)status.Text="Paths changed. Scan again.";}};
+  t.TextChanged+=delegate{if(!busy){checkedPlans.Clear();ResetView();engine=null;report="";summary="";if(status!=null)status.Text="Paths changed. Scan again.";}};
   Btn(826,y-4,122,"Browse...",delegate{
    using(var f=new FolderBrowserDialog()){f.SelectedPath=t.Text;f.ShowNewFolderButton=false;f.Description=label;
     if(f.ShowDialog()==DialogResult.OK)t.Text=f.SelectedPath;}
   });return t;
  }
+ TreeView pick,source,dest;
+ CheckBox extras;
+ Plan selected;
+ HashSet<Plan> checkedPlans=new HashSet<Plan>();
+ bool restoringChecks;
+ List<Item> shown=new List<Item>();
+ ImageList icons=new ImageList();
+ TreeView Tree(int x,int w){
+  var t=(TreeView)Add(new TreeView(),x,239,w,318,"");
+  t.ImageList=icons;t.ItemHeight=26;t.HideSelection=false;t.ShowNodeToolTips=true;t.BorderStyle=BorderStyle.None;
+  return t;
+ }
  public Helper(){
-  Text="VPX 10.8 to 10.9 Migration Assistant   |   Spacegoogie   •   0.2 beta";Font=new Font("Segoe UI",10);
-  ClientSize=new Size(970,720);AutoScaleMode=AutoScaleMode.None;AutoScroll=true;StartPosition=FormStartPosition.CenterScreen;
-  BackColor=Color.FromArgb(15,30,48);ForeColor=Color.White;
-  var title=Add(new Label(),18,12,925,42,"VPX 10.8 to 10.9 Migration Assistant");title.Font=new Font("Segoe UI",19,FontStyle.Bold);
-  string root=@"C:\VPX";
-  tables=PathBox(65,"Tables",Path.Combine(root,"Tables"));
-  shared=PathBox(106,"Shared VPinMAME",Path.Combine(root,"VPinMAME"));
-  music=PathBox(147,"Music (optional)",Path.Combine(root,"Music"));
-  scan=Btn(20,188,148,"1   Scan folders",Scan);scan.BackColor=Color.Teal;
-  Add(new Label(),183,195,55,26,"Filter");
-  search=(TextBox)Add(new TextBox(),240,191,270,30,"");
+  Text="VPXVRC Tool   /   VPX Migration Assistant   0.19 preview";
+  Font=new Font("Segoe UI",10);ClientSize=new Size(1130,713);AutoScroll=true;
+  BackColor=Color.FromArgb(16,35,53);ForeColor=Color.White;
+  Add(new Label(),20,10,800,34,"VPX    /    Preview your table folders").Font=new Font("Segoe UI",16,FontStyle.Bold);
+  tables=PathBox(52,"Tables",@"C:\VPX\Tables");
+  shared=PathBox(88,"Shared PinMAME",@"C:\VPX\VPinMAME");
+  music=PathBox(124,"Music (optional)","");
+  scan=Btn(964,52,146,"Scan folders",Scan);scan.Height=66;scan.BackColor=Color.FromArgb(0,150,150);
+  Btn(964,122,146,"Save report",Save);
+  search=(TextBox)Add(new TextBox(),20,171,287,28,"");
   search.TextChanged+=delegate{if(!busy)Filter();};
-  all=Btn(523,188,159,"Select ready",()=>Mark(true));
-  clear=Btn(693,188,90,"Clear",()=>Mark(false));
-  save=Btn(794,188,154,"Save report",Save);
-  Add(grid,20,235,928,244,"");grid.AllowUserToAddRows=false;grid.AllowUserToDeleteRows=false;grid.RowHeadersVisible=false;
-  grid.ForeColor=Color.FromArgb(20,35,55);grid.BackgroundColor=Color.FromArgb(29,49,70);
-  grid.MultiSelect=false;grid.SelectionMode=DataGridViewSelectionMode.FullRowSelect;grid.RowTemplate.Height=28;
-  grid.Columns.Add(new DataGridViewCheckBoxColumn{HeaderText="Use",Width=46});
-  foreach(string s in new[]{"Table folder","Game","ROM","Status","Steps","MB"}){
-   int i=grid.Columns.Add(s,s);grid.Columns[i].ReadOnly=true;grid.Columns[i].Width=new[]{0,330,120,120,90,58,93}[i];
+  Add(new Label(),315,174,230,26,"Search by table or ROM");
+  extras=(CheckBox)Add(new CheckBox(),560,169,349,30,"Include color files and aliases");StyleToggle(extras,Color.SeaGreen);
+  extras.CheckedChanged+=delegate{Preview();UpdateCopyButton();};extras.Checked=true;
+  Btn(930,166,180,"Technical details",delegate{
+   using(var f=new Form{Text="Scan details",Width=850,Height=550}){
+    f.Controls.Add(new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,Text=(selected==null?"":Engine.Details(selected))+"\r\nScan notes\r\n"+(engine==null?"":String.Join(Environment.NewLine,engine.Messages))});
+    f.ShowDialog(this);
+   }
+  });
+  icons.ColorDepth=ColorDepth.Depth32Bit;icons.ImageSize=new Size(20,20);
+  foreach(Color c in new[]{Color.Goldenrod,Color.SlateGray,Color.Teal,Color.SeaGreen}){
+   var b=new Bitmap(20,20);using(var g=Graphics.FromImage(b))using(var brush=new SolidBrush(c)){
+    if(icons.Images.Count%2==0){g.FillRectangle(brush,1,3,8,5);g.FillRectangle(brush,1,6,18,12);}
+    else{g.FillRectangle(brush,4,1,12,18);g.DrawLine(Pens.White,6,7,13,7);g.DrawLine(Pens.White,6,11,13,11);}
+   }icons.Images.Add(b);
   }
-  grid.CurrentCellDirtyStateChanged+=delegate{if(grid.IsCurrentCellDirty)grid.CommitEdit(DataGridViewDataErrorContexts.Commit);};
-  grid.SelectionChanged+=delegate{if(details!=null&&grid.CurrentRow!=null&&grid.CurrentRow.Tag is Plan)details.Text=Engine.Details((Plan)grid.CurrentRow.Tag);};
-  details=(TextBox)Add(new TextBox{Multiline=true,ReadOnly=true,WordWrap=false,ScrollBars=ScrollBars.Both},20,490,928,125,"Find your table files. Preview the changes. Copy them into place.");
-  details.Font=new Font("Consolas",9);
-  status=(Label)Add(new Label(),20,627,702,48,"Start with one table. Review rows are excluded from copying.");
-  copy=Btn(730,630,218,"2   Copy selected",Copy);copy.BackColor=Color.Teal;
-  backup=(CheckBox)Add(new CheckBox(),20,675,930,34,"Also back up the entire shared VPinMAME folder before copying. Originals are always kept.");
+  Add(new Label(),20,211,95,25,"1  Pick tables");
+  var selectAll=Btn(118,207,92,"Select all",delegate{
+   int added=0;
+   foreach(TreeNode n in AllNodes(pick.Nodes)){
+    Plan plan=n.Tag as Plan;
+    if(plan==null)continue;
+    if(checkedPlans.Add(plan))added++;
+    restoringChecks=true;n.Checked=true;restoringChecks=false;
+   }
+   UpdateCopyButton();
+   status.Text=summary+"\r\nSelect all checked every visible table. "+checkedPlans.Count+" table(s) checked, "+checkedPlans.Sum(x=>VisibleOps(x).Count)+" file(s) can copy. Tables with nothing to add or paused for review are skipped in the confirmation. Uncheck any you do not want.";
+  });selectAll.Height=28;
+  var clearChecks=Btn(214,207,93,"Clear checks",delegate{checkedPlans.Clear();Filter();});clearChecks.Height=28;
+  Add(new Label(),321,211,350,25,"2    Files available to copy");
+  Add(new Label(),692,211,416,25,"3    Table after copy    /    Green = new");
+  pick=Tree(20,287);source=Tree(321,322);dest=Tree(692,418);
+  foreach(TreeView t in new[]{pick,source,dest})AddOpenLocation(t);
+  pick.CheckBoxes=true;
+  pick.AfterCheck+=delegate(object sender,TreeViewEventArgs e){
+   if(restoringChecks||e.Node==null)return;
+   if(e.Node.Tag is string){
+    foreach(TreeNode child in AllNodes(e.Node.Nodes)){
+     Plan cp=child.Tag as Plan;if(cp==null)continue;
+     if(e.Node.Checked)checkedPlans.Add(cp);else checkedPlans.Remove(cp);
+     restoringChecks=true;child.Checked=e.Node.Checked;restoringChecks=false;
+    }
+    UpdateCopyButton();
+    status.Text=summary+"\r\n"+checkedPlans.Count+" table(s) checked, "+checkedPlans.Sum(x=>VisibleOps(x).Count)+" file(s) can copy. Tables with nothing safe to add are skipped in the confirmation.";
+    return;
+   }
+   Plan plan=e.Node.Tag as Plan;if(plan==null)return;
+   if(e.Node.Checked){
+    checkedPlans.Add(plan);
+    if(!extras.Checked&&plan.Selectable&&plan.Ops.Count>0&&VisibleOps(plan).Count==0)extras.Checked=true;
+   }else checkedPlans.Remove(plan);
+   UpdateCopyButton();
+   status.Text=summary+"\r\n"+checkedPlans.Count+" table(s) checked, "+checkedPlans.Sum(x=>VisibleOps(x).Count)+" file(s) can copy."
+    +(e.Node.Checked&&VisibleOps(plan).Count==0?" "+plan.Name+" is checked, but it has nothing safe to add right now, so it will be skipped in the review.":"")
+    +" Clicking a name still previews that one table.";
+  };
+  Add(new Label(),649,361,42,48,"➜").Font=new Font("Segoe UI Symbol",21);
+  pick.AfterSelect+=delegate{
+   selected=pick.SelectedNode==null?null:pick.SelectedNode.Tag as Plan;
+   Preview();
+   if(selected==null&&pick.SelectedNode!=null)status.Text=summary+"\r\n"+pick.SelectedNode.ToolTipText;
+  };
+  dest.BeforeExpand+=delegate(object sender,TreeViewCancelEventArgs e){try{LoadChildren(e.Node);}catch(Exception ex){status.Text=ex.Message;e.Cancel=true;}};
+  status=(Label)Add(new Label(),20,567,1090,48,"Choose your folders above, then scan. Scanning changes nothing.");
+  backup=(CheckBox)Add(new CheckBox(),20,624,705,32,"Back up shared PinMAME before copying. Originals stay in place.");StyleToggle(backup,Color.Firebrick);
+  copy=Btn(760,622,350,"Review copy",Copy);copy.Enabled=false;copy.BackColor=Color.FromArgb(0,150,150);
+  Add(new Label(),20,669,1070,30,"Only checked tables can change, after review. Right-click or double-click any item to open its location. No files are moved or replaced.");
   FormClosing+=delegate(object o,FormClosingEventArgs e){e.Cancel=busy;};
  }
- void Lock(bool b){
-  busy=b;foreach(Control c in Controls)if(!(c is Label))c.Enabled=!b;
-  UseWaitCursor=b;
+ void AddOpenLocation(TreeView t){
+  var menu=new ContextMenuStrip();
+  var item=new ToolStripMenuItem("Open location");
+  item.Click+=delegate{OpenLocation(t.SelectedNode);};
+  menu.Items.Add(item);t.ContextMenuStrip=menu;
+  t.NodeMouseClick+=delegate(object o,TreeNodeMouseClickEventArgs e){if(e.Button==MouseButtons.Right)t.SelectedNode=e.Node;};
+  t.NodeMouseDoubleClick+=delegate(object o,TreeNodeMouseClickEventArgs e){OpenLocation(e.Node);};
  }
- void Mark(bool on){foreach(DataGridViewRow r in grid.Rows)r.Cells[0].Value=on&&r.Visible&&((Plan)r.Tag).Status=="Ready";}
- void Filter(){
-  grid.CurrentCell=null;details.Clear();
-  foreach(DataGridViewRow r in grid.Rows){
-   Plan p=(Plan)r.Tag;r.Visible=(p.Name+" "+p.Id+" "+p.Rom+" "+p.Status).IndexOf(search.Text,StringComparison.OrdinalIgnoreCase)>=0;
-   if(!r.Visible)r.Cells[0].Value=false;
+ void OpenLocation(TreeNode n){
+  if(n==null)return;
+  string path=null;
+  Plan plan=n.Tag as Plan;
+  if(plan!=null)path=plan.Folder;
+  else foreach(string c in new[]{n.Tag as string,n.Name,n.ToolTipText})if(!String.IsNullOrEmpty(c)&&(File.Exists(c)||Directory.Exists(c))){path=c;break;}
+  if(path==null&&selected!=null)path=selected.Folder;
+  if(path==null||!File.Exists(path)&&!Directory.Exists(path)){status.Text="No location to open for that item yet.";return;}
+  try{
+   if(Directory.Exists(path))System.Diagnostics.Process.Start("explorer.exe","\""+path+"\"");
+   else System.Diagnostics.Process.Start("explorer.exe","/select,\""+path+"\"");
+  }catch(Exception ex){status.Text=ex.Message;}
+ }
+ void StyleToggle(CheckBox c,Color onColor){
+  string label=c.Text;
+  c.Appearance=Appearance.Button;c.FlatStyle=FlatStyle.Flat;
+  c.FlatAppearance.BorderColor=Color.White;c.FlatAppearance.BorderSize=2;
+  c.TextAlign=ContentAlignment.MiddleLeft;
+  Action paint=delegate{
+   c.BackColor=c.Checked?onColor:Color.White;
+   c.ForeColor=c.Checked?Color.White:Color.Black;
+   c.Text=(c.Checked?"✓  ":"○  ")+label;
+  };
+  c.CheckedChanged+=delegate{paint();};
+  paint();
+ }
+ void ResetView(){
+  selected=null;pick.Nodes.Clear();source.Nodes.Clear();dest.Nodes.Clear();shown.Clear();UpdateCopyButton();
+ }
+ void Lock(bool value){
+  busy=value;foreach(Control c in Controls)if(!(c is Label))c.Enabled=!value;
+  UseWaitCursor=value;UpdateCopyButton();
+ }
+ List<Item> VisibleOps(Plan p){
+  if(p==null||!p.Selectable)return new List<Item>();
+  return p.Ops.Where(i=>extras==null||extras.Checked||!Optional(i,p)).ToList();
+ }
+ void UpdateCopyButton(){
+  if(copy==null)return;
+  int tables=checkedPlans.Count;
+  int files=tables>0?checkedPlans.Sum(x=>VisibleOps(x).Count):shown.Count;
+  copy.Text=tables>0?"Review copy ("+tables+" tables, "+files+" files)":"Review copy";
+  copy.Enabled=!busy&&files>0;
+ }
+ static string DisplayStatus(Plan p){
+  if(p.Status=="Ready")return "Needs files";
+  if(p.Status=="Color")return "Color only";
+  if(p.Status=="Alias")return "Alias only";
+  return "Nothing to do";
+ }
+ IEnumerable<TreeNode> AllNodes(TreeNodeCollection nodes){
+  foreach(TreeNode n in nodes){
+   yield return n;
+   foreach(TreeNode child in AllNodes(n.Nodes))yield return child;
   }
  }
- void Scan(){
-  grid.Rows.Clear();details.Clear();search.Clear();report="";engine=null;
-  Lock(true);
+ void Filter(){
+  ResetView();if(engine==null)return;
+  string q=search.Text.Trim();
+  var groups=new[]{
+   new{Title="NEEDS DOING",Tip="These tables have files that can be added. Check the ones you want, then review.",Match=new Func<Plan,bool>(x=>x.Status=="Ready"||x.Status=="Color"||x.Status=="Alias"),Color=Color.FromArgb(0,150,150)},
+   new{Title="WHAT'S ALREADY THERE - nothing to do",Tip="Everything else. These tables already have what they need, or there is nothing safe to add. Click one to see what is in its folder.",Match=new Func<Plan,bool>(x=>x.Status!="Ready"&&x.Status!="Color"&&x.Status!="Alias"),Color=Color.Gray}
+  };
+  pick.BeginUpdate();
   try{
-   Engine e=new Engine(tables.Text.Trim(),shared.Text.Trim(),music.Text.Trim());int n=0;
-   e.Scan(delegate(string name){status.Text="Reading "+(++n)+"   "+name;Application.DoEvents();});
-   engine=e;
-   var log=new StringBuilder("VPX 10.8 to 10.9 Migration Assistant    Preview\r\n");
-   foreach(string msg in e.Messages)log.AppendLine(msg);
-   foreach(Plan p in e.Plans.OrderByDescending(x=>x.Created)){
-    var r=grid.Rows[grid.Rows.Add(false,p.Name,p.Id,p.Rom,p.Status,p.Ops.Count,(p.Bytes/1048576d).ToString("N1"))];
-    r.Tag=p;r.Cells[0].ReadOnly=p.Status!="Ready" && p.Status!="Folders";
-    if(p.Status=="Review")r.DefaultCellStyle.BackColor=Color.LemonChiffon;
-    log.AppendLine(Engine.Details(p));
+   foreach(var g in groups){
+    var plans=engine.Plans.Where(x=>g.Match(x))
+     .Where(x=>(x.Name+" "+x.Id+" "+x.Rom+" "+x.Status+" "+DisplayStatus(x)).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0)
+     .OrderBy(x=>x.Status=="Ready"?0:x.Status=="Color"?1:x.Status=="Alias"?2:3).ThenBy(x=>x.Name).ToList();
+    if(plans.Count==0)continue;
+    var group=pick.Nodes.Add(g.Title,g.Title+"  ("+plans.Count+")",0,0);
+    group.Tag="group";group.ToolTipText=g.Tip;
+    group.NodeFont=new Font("Segoe UI",10,FontStyle.Bold);group.ForeColor=g.Color;
+    foreach(Plan plan in plans){
+     var n=group.Nodes.Add(plan.Folder,"["+DisplayStatus(plan)+"]  "+plan.Name,0,0);
+     n.Tag=plan;n.ToolTipText=plan.Folder;
+     restoringChecks=true;n.Checked=checkedPlans.Contains(plan);restoringChecks=false;
+    }
+    restoringChecks=true;group.Checked=plans.All(x=>checkedPlans.Contains(x));restoringChecks=false;
+    if(g.Title=="NEEDS DOING"||q!="")group.Expand();
    }
-   report=log.ToString();
-   status.Text=String.Format("{0} folders    •    {1} ready    •    {2} review    •    {3} current    •    {4} folders only    •    {5} notes",n,e.Plans.Count(x=>x.Status=="Ready"),e.Plans.Count(x=>x.Status=="Review"),e.Plans.Count(x=>x.Status=="Current"),e.Plans.Count(x=>x.Status=="Folders"),e.Messages.Count);
-   details.Text=e.Messages.Count>0?String.Join("\r\n",e.Messages):n==0?"No table subfolders found. Select the parent of your table folders.":Engine.Details((Plan)grid.Rows[0].Tag);
+  }finally{pick.EndUpdate();}
+  TreeNode first=AllNodes(pick.Nodes).FirstOrDefault(n=>n.Tag is Plan);
+  if(first!=null)pick.SelectedNode=first;
+  else status.Text=summary+"\r\nNo tables match that search.";
+ }
+ void LoadChildren(TreeNode root){
+  if(root.Tag==null)return;
+  string path=(string)root.Tag;root.Tag=null;root.Nodes.Clear();
+  try{
+   if(!Engine.Safe(path))throw new IOException();
+   foreach(string f in Directory.GetFileSystemEntries(path).OrderByDescending(x=>Directory.Exists(x)).ThenBy(x=>x)){
+    bool dir=Directory.Exists(f);int k=dir?0:1;
+    var n=root.Nodes.Add(f,Path.GetFileName(f),k,k);n.ToolTipText=f;
+    if(dir){n.Tag=f;n.Nodes.Add("Expand");}
+   }
+  }catch{root.Nodes.Add("Cannot display this folder");throw new IOException("Cannot inspect "+path);}
+ }
+ bool Optional(Item i,Plan p){
+  return i.Kind=="Alias"||new[]{"vni","serum"}.Any(d=>i.To.StartsWith(Path.Combine(p.Folder,d)+"\\",StringComparison.OrdinalIgnoreCase));
+ }
+ static string Explain(string reason){
+  if(reason=="No confirmed PinMAME use")return "This table may not use a ROM. The script did not confirm one.";
+  if(reason=="No unambiguous static game ID")return "The script does not identify a single game. No ROM was guessed.";
+  if(reason=="Review dynamic music")return "The script chooses music while playing. Its filenames could not be verified.";
+  if(reason.StartsWith("Missing roms"))return reason+". Verify the ROM name and shared folder.";
+  return reason;
+ }
+ void Preview(){
+  if(source==null||dest==null)return;
+  source.Nodes.Clear();dest.Nodes.Clear();shown.Clear();
+  Plan p=selected;if(p==null){UpdateCopyButton();return;}
+  try{
+   var root=dest.Nodes.Add(p.Folder,p.Name,0,0);root.Tag=p.Folder;root.ToolTipText=p.Folder;LoadChildren(root);
+   var dirs=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   foreach(Item i in VisibleOps(p)){
+    string parent=i.From==null?"Create local alias":Path.GetDirectoryName(i.From);
+    var group=source.Nodes[parent]??source.Nodes.Add(parent,parent,0,0);
+    group.ToolTipText=parent;
+    group.Nodes.Add(i.To,i.From==null?i.Value:Path.GetFileName(i.From),1,1).ToolTipText=i.From??i.Value;
+    var node=root;string path=p.Folder;
+    foreach(string part in i.To.Substring(p.Folder.Length+1).Split('\\')){
+     LoadChildren(node);path=Path.Combine(path,part);
+     bool file=String.Equals(path,i.To,StringComparison.OrdinalIgnoreCase);
+     var child=node.Nodes[path];
+     if(child==null){
+      int k=file?3:2;child=new TreeNode(part+"   + new",k,k);child.Name=path;node.Nodes.Insert(0,child);
+      child.ForeColor=Color.Teal;child.ToolTipText=path;if(!file)dirs.Add(path);
+     }else if(file)throw new IOException("Destination changed. Scan again.");
+     node.Expand();node=child;
+    }
+    shown.Add(i);
+   }
+   root.Expand();source.ExpandAll();dest.TopNode=root;
+   if(shown.Count>0){
+    status.Text=summary+"\r\n"+p.Name+"   •   Add "+shown.Count+" file(s) in "+dirs.Count+" new folder(s)."
+     +(p.Status=="Color"?" Color only means display color files can be added. The table may already play fine without them.":"")
+     +(p.Status=="Alias"?" Alias only means the only missing piece is the local alias.txt. Tables that already have one count as Done, which is why this number is small.":"")
+     +(checkedPlans.Count>0?" "+checkedPlans.Count+" table(s) are checked for review.":" Check any tables you want, then review them together.");
+   }else{
+    source.Nodes.Add(p.Notes.Count>0?"Nothing proposed - here is why:":"No files to add");
+    foreach(string n in p.Notes)source.Nodes.Add(Explain(n));
+    if(p.Notes.Count==0&&p.Present.Count>0)source.Nodes.Add("Already in this table folder: "+p.Present.Count+" file(s)");
+    status.Text=summary+"\r\n"+(p.Status=="Unknown"?"Can't tell from the script, so no files were guessed. If this folder already has its pinmame files and the table plays, leave it alone. "+String.Join("  ",p.Notes.Select(Explain)):p.Notes.Count>0?"Copy paused. "+String.Join("  ",p.Notes.Select(Explain)):p.Ops.Count>0&&!extras.Checked?"Optional color or alias files are hidden. Turn on Include color files and aliases above to review them. Nothing is selected for copying.":"No standard files to add. Existing files stay in place. Gameplay has not been tested.");
+   }
+  }catch(Exception ex){shown.Clear();status.Text=ex.Message;}
+  UpdateCopyButton();
+ }
+ void Scan(){
+  checkedPlans.Clear();ResetView();search.Clear();engine=null;report="";summary="";Lock(true);
+  try{
+   var e=new Engine(tables.Text.Trim(),shared.Text.Trim(),music.Text.Trim());
+   e.Scan(delegate(string name){status.Text="Reading "+name;Application.DoEvents();});
+   engine=e;
+   int need=e.Plans.Count(p=>p.Status=="Ready"||p.Status=="Color"||p.Status=="Alias");
+   summary=e.Plans.Count+" tables scanned. "+need+" need doing. "+(e.Plans.Count-need)+" already there, nothing to do. Scanning changed nothing.";
+   report=summary+Environment.NewLine+String.Join(Environment.NewLine,e.Messages)+Environment.NewLine+String.Join(Environment.NewLine,e.Plans.Select(p=>Engine.Details(p)));
+   Filter();
   }finally{Lock(false);}
  }
  void Save(){
   if(report.Length==0){MessageBox.Show("Scan first.");return;}
   using(var f=new SaveFileDialog{Filter="Text report|*.txt",FileName="VPX-report-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".txt"}){
-   if(f.ShowDialog()==DialogResult.OK)using(var w=new StreamWriter(new FileStream(f.FileName,FileMode.CreateNew,FileAccess.Write)))w.Write(report);
+   if(f.ShowDialog()==DialogResult.OK)using(var w=new StreamWriter(new FileStream(f.FileName,FileMode.Create,FileAccess.Write)))w.Write(report);
   }
  }
  void Copy(){
   if(engine==null){MessageBox.Show("Run a fresh scan first.");return;}
-  grid.EndEdit();
-  var list=grid.Rows.Cast<DataGridViewRow>().Where(r=>r.Visible&&Convert.ToBoolean(r.Cells[0].Value)).Select(r=>(Plan)r.Tag).Where(p=>p.Status=="Ready"||p.Status=="Folders").ToList();
-  if(list.Count==0){MessageBox.Show("Choose a Ready or Folders row first.");return;}
+  var jobs=new List<KeyValuePair<Plan,Item[]>>();
+  if(checkedPlans.Count>0){
+   foreach(Plan plan in checkedPlans.OrderBy(x=>x.Name)){
+    var ops=VisibleOps(plan).ToArray();
+    if(ops.Length>0)jobs.Add(new KeyValuePair<Plan,Item[]>(plan,ops));
+   }
+  }else if(selected!=null&&shown.Count>0){
+   jobs.Add(new KeyValuePair<Plan,Item[]>(selected,shown.ToArray()));
+  }
+  if(jobs.Count==0){MessageBox.Show(checkedPlans.Count>0?"The checked table(s) have nothing safe to add right now. Current tables need no files, and Unknown or Review tables stay paused.":"Check at least one table, or click a Ready table first.");return;}
+  var skipped=checkedPlans.Where(x=>VisibleOps(x).Count==0).OrderBy(x=>x.Name).ToList();
+  int totalFiles=jobs.Sum(j=>j.Value.Length);
+  string paths=(skipped.Count>0?"SKIPPED, nothing safe to add for these checked table(s):\r\n"+String.Join(Environment.NewLine,skipped.Select(x=>"["+x.Status+"]  "+x.Name))+"\r\n\r\n":"")
+   +(backup.Checked?"BACKUP IS ON. The entire shared PinMAME folder will be copied and verified first. That can take a while and use a lot of space.\r\n\r\n":"")
+   +String.Join("\r\n\r\n",jobs.Select(j=>j.Key.Name+"\r\n"+String.Join(Environment.NewLine,j.Value.Select(i=>(i.From??i.Value)+"  ->  "+i.To))));
+  using(var dialog=new Form{Text="Confirm additions to "+jobs.Count+" table(s)",Width=850,Height=500,StartPosition=FormStartPosition.CenterParent}){
+   var ok=new Button{Text="Copy "+totalFiles+" files to "+jobs.Count+" table(s)",Dock=DockStyle.Bottom,Height=42,DialogResult=DialogResult.OK};
+   var cancel=new Button{Text="Cancel",Dock=DockStyle.Bottom,Height=42,DialogResult=DialogResult.Cancel};
+   dialog.Controls.Add(new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,Text=paths});
+   dialog.Controls.Add(ok);dialog.Controls.Add(cancel);dialog.CancelButton=cancel;
+   if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+  }
   string target=null;
   if(backup.Checked){
    using(var f=new FolderBrowserDialog{Description="Choose a separate backup location. Close VPX before continuing."}){
@@ -358,7 +606,6 @@ public class Helper : Form {
     target=f.SelectedPath;
    }
   }
-  if(MessageBox.Show(String.Format("Add missing folders and files for {0} table(s)?\n{1:N1} MB to copy. Existing files stay in place.\n\n{2}",list.Count,list.Sum(p=>p.Bytes)/1048576d,engine.Tables)+(target==null?"":"\n\nFirst copy and verify the entire shared folder to "+target+"\\ (may require substantial space)."),"Confirm copy",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
   Lock(true);
   try{
    if(target!=null){
@@ -366,17 +613,22 @@ public class Helper : Form {
     report+="\r\nVerified shared folder backup: "+saved+"\r\n";
     status.Text="Backup verified at "+saved;
    }
-   int failed=0,done=0;var log=new StringBuilder("\r\nCOPY RESULTS\r\n");
-   foreach(Plan p in list){
+   int failed=0,done=0,existing=0;var log=new StringBuilder("\r\nCOPY RESULTS\r\n");
+   foreach(var job in jobs){
+    Plan p=job.Key;
     try{
      status.Text="Copying "+p.Name;Application.DoEvents();
-     foreach(Item i in p.Ops){string state=Engine.Apply(p,i);log.AppendLine(state+"   "+i.To);if(state=="Verified")done++;}
+     foreach(Item i in job.Value){string state=Engine.Apply(p,i);log.AppendLine(state+"   "+i.To);if(state=="Verified")done++;if(state=="Already exists")existing++;if(state=="Verified"||state=="Already exists"){p.Ops.Remove(i);if(!p.Present.Contains(i.To))p.Present.Add(i.To);}}
     }catch(Exception ex){failed++;log.AppendLine("STOPPED   "+p.Name+"   "+ex.Message);}
    }
-   engine=null;report+=log.ToString();grid.Rows.Clear();details.Text=log.ToString();
-   status.Text=done+" files verified. "+failed+" tables stopped. Save the report before rescanning.";
+   report+=log.ToString();checkedPlans.Clear();
+   int needNow=engine.Plans.Count(x=>x.Status=="Ready"||x.Status=="Color"||x.Status=="Alias");
+   summary=engine.Plans.Count+" tables in the kept scan. "+needNow+" still need something. No rescan needed.";
+   Filter();
+   status.Text=done+" files verified. "+existing+" already existed. "+failed+" tables stopped. Scan kept, no need to rescan. Save the report when you are done.";
   }catch(Exception ex){status.Text="Stopped. Save the report for details.";report+="\r\nStopped: "+ex.Message;throw;}finally{Lock(false);}
  }
  [STAThread] public static void Main(){Application.EnableVisualStyles();Application.Run(new Helper());}
 }
+
 
