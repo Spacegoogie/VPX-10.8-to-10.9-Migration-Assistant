@@ -29,4 +29,4 @@ This tool scans your table folders, shows you exactly what it found, and copies 
 - Color files: `.pal`/`.vni` go to `vni/<rom>`, Serum `.cROMc` files go to `serum/<rom>`. The old shared `altcolor` folder is read as a source. Color files already in `pinmame/altcolor` count as done.
 - This is a beta. Scan first, look at the preview, and try one table before copying everything.
 
-By SpaceGoogie / VPXVRC. VPX in VR: https://youtube.com/@VPXVRC and https://reddit.com/r/VPXVRC
+By Spacegoogie / VPXVRC. VPX in VR: https://youtube.com/@VPXVRC and https://reddit.com/r/VPXVRC
