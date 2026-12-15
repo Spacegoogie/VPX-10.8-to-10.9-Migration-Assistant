@@ -393,6 +393,7 @@ public class Helper : Form {
  }
  public Helper(){
   Text="VPXVRC Tool   /   VPX Migration Assistant   0.26 preview";
+  try{string ip=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"icon.ico");if(File.Exists(ip))Icon=new Icon(ip);}catch{}
   Font=new Font("Segoe UI",10);ClientSize=new Size(1130,713);AutoScroll=true;
   BackColor=Color.FromArgb(16,35,53);ForeColor=Color.White;
   Add(new Label(),20,10,800,34,"VPX    /    Preview your table folders").Font=new Font("Segoe UI",16,FontStyle.Bold);
