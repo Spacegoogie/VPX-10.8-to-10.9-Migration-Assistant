@@ -1,6 +1,8 @@
 # VPXVRC Tool / VPX Migration Assistant
 
-**Version 0.26 beta**
+**Version 0.27 beta**
+
+0.27 fix: paths too long for Windows (260 character limit) are now flagged plainly at scan time with the fix, instead of stopping mid-copy with the raw Windows error. The copy temp file also uses a short name now, so near-limit paths that fit no longer fail on the temp file.
 
 Download: green **Code** button above, then **Download ZIP**. Extract it and run `Start.cmd`.
 

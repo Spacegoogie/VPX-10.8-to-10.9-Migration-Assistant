@@ -108,6 +108,10 @@ public class Engine {
  void FileOp(Plan p,string src,string relative,string val=null){
   string dest=J(p.Folder,relative);
   if(File.Exists(dest)){if(!Safe(dest))p.Warn("Linked destination: "+relative);p.Present.Add(dest);p.Kept++;return;}
+  // Windows caps a full path at 260 characters (248 for the folder part).
+  // Say so plainly at scan time instead of dying mid-copy with the raw
+  // .NET error. The table pauses until the path is shortened.
+  if(dest.Length>=260||Path.GetDirectoryName(dest).Length>=248){p.Warn("SOME FILE PATHS ARE TOO LONG ("+dest.Length+" characters, limit 260). Shorten the table folder name or move Tables to a shorter root, then rescan. Not copied: "+relative);return;}
   if(p.Ops.Any(o=>CI.Equals(o.To,dest)))return;
   if(Directory.Exists(dest)||!Safe(dest)||src!=null&&!Safe(src)){p.Warn("Path conflict or link: "+relative);return;}
   if(src!=null&&!File.Exists(src))return;
@@ -277,9 +281,12 @@ public class Engine {
   if(!target.StartsWith(Path.GetFullPath(p.Folder)+"\\",StringComparison.OrdinalIgnoreCase)||!Safe(target))throw new Exception("Destination changed or linked");
   if(op.Kind=="Folder"){Directory.CreateDirectory(target);return "Folder ready";}
   if(File.Exists(target))return "Already exists";
+  if(target.Length>=260||Path.GetDirectoryName(target).Length>=248)throw new Exception("SOME FILE PATHS ARE TOO LONG ("+target.Length+" characters, limit 260). Shorten the table folder name or move Tables to a shorter root, then rescan.");
   if(op.From!=null&&(!Safe(op.From)||new FileInfo(op.From).Length!=op.Size))throw new Exception("Source changed");
   Directory.CreateDirectory(Path.GetDirectoryName(target));
-  string temp=target+"."+Guid.NewGuid().ToString("N")+".tmp";
+  // Short temp name in the same folder: appending a full GUID to the target
+  // name pushed near-limit paths over 260 even when the final path fit.
+  string temp=J(Path.GetDirectoryName(target),".vpxmig-"+Guid.NewGuid().ToString("N").Substring(0,8)+".tmp");
   using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write)){
    if(op.From!=null){using(var input=File.OpenRead(op.From))input.CopyTo(output);}
    else{byte[] data=Encoding.ASCII.GetBytes(op.Value);output.Write(data,0,data.Length);}
@@ -298,6 +305,7 @@ public class Engine {
   }
   string final=J(parent,"VPinMAME-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,6));
   string part=final+".incomplete";
+  if(part.Length>=248)throw new IOException("Backup path too long for Windows ("+part.Length+" characters, limit 248 for folders). Choose a shorter backup folder, like C:\\VPX-Backup, then try again.");
   var folders=new Stack<string>();folders.Push(Shared);
   var files=new List<string>();long bytes=0;
   while(folders.Count>0){
@@ -392,7 +400,7 @@ public class Helper : Form {
   return t;
  }
  public Helper(){
-  Text="VPXVRC Tool   /   VPX Migration Assistant   0.26 preview";
+  Text="VPXVRC Tool   /   VPX Migration Assistant   0.27 preview";
   try{string ip=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"icon.ico");if(File.Exists(ip))Icon=new Icon(ip);}catch{}
   Font=new Font("Segoe UI",10);ClientSize=new Size(1130,713);AutoScroll=true;
   BackColor=Color.FromArgb(16,35,53);ForeColor=Color.White;
