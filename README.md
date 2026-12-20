@@ -1,14 +1,14 @@
 # VPXVRC Tool / VPX Migration Assistant
 
-**Version 0.27 beta**
+**Version 0.28 beta**
 
-0.27 fix: paths too long for Windows (260 character limit) are now flagged plainly at scan time with the fix, instead of stopping mid-copy with the raw Windows error. The copy temp file also uses a short name now, so near-limit paths that fit no longer fail on the temp file.
+0.28: covers all the standard folders. Now also copies pinmame samples, altsound into pinmame/altsound, Serum .cRZ files, PuP packs (pupvideos), PinUP Popper media (medias), user/VPReg.stg, referenced scripts, POV files, UltraDMD/FlexDMD folders, and loose backglass/ini/pov files sitting in the Tables folder. New option: add screenres.txt to each table folder to stop the VPX 10.9 warning. Paths too long for Windows (260 limit) are flagged at scan time. Copy only, preview first, existing files never replaced.
 
 Download: green **Code** button above, then **Download ZIP**. Extract it and run `Start.cmd`.
 
 A Windows helper for moving a Visual Pinball X collection from the 10.8 shared-folder layout to the 10.9 per-table folder layout.
 
-In 10.8, ROMs, nvram, cfg, color files and more lived once in a shared VPinMAME folder. In 10.9, each table folder carries its own files: `pinmame/roms`, `pinmame/nvram`, `pinmame/cfg`, `vni/<rom>`, `serum/<rom>`, `altsound`, `medias`, `music`.
+In 10.8, ROMs, nvram, cfg, color files and more lived once in a shared VPinMAME folder. In 10.9, each table folder carries its own files: `pinmame/roms`, `pinmame/nvram`, `pinmame/cfg`, `vni/<rom>`, `serum/<rom>`, `pinmame/altsound`, `pinmame/samples`, `pupvideos`, `medias`, `music`, `user`, `scripts`.
 
 This tool scans your table folders, shows you exactly what it found, and copies only what is missing into each table folder. Originals stay in place. Existing files are never replaced.
 
@@ -34,7 +34,7 @@ This tool scans your table folders, shows you exactly what it found, and copies 
 
 ## Notes
 
-- Color files: `.pal`/`.vni` go to `vni/<rom>`, Serum `.cROMc` files go to `serum/<rom>`. The old shared `altcolor` folder is read as a source. Color files already in `pinmame/altcolor` count as done.
+- Color files: `.pal`/`.vni` go to `vni/<rom>`, Serum `.cROMc`/`.cRZ` files go to `serum/<rom>`. The old shared `altcolor` folder is read as a source. Color files already in `pinmame/altcolor` count as done.
 - This is a beta. Scan first, look at the preview, and try one table before copying everything.
 
 By Spacegoogie / VPXVRC. VPX in VR: https://youtube.com/@VPXVRC and https://reddit.com/r/VPXVRC

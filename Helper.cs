@@ -47,22 +47,26 @@ public class Plan {
  public string Name,Id="",Rom="",Folder;
  public List<Item> Ops=new List<Item>();
  public List<string> Notes=new List<string>();
+ public bool Hard;
  public int Kept; public DateTime Created;
  public long Bytes {get{return Ops.Sum(o=>o.Size);}}
  public List<string> Present=new List<string>();
  public bool Selectable {get{return Status=="Ready"||Status=="Color"||Status=="Alias";}}
  public string Status {get{
-  if(Notes.Count>0)return Notes.All(n=>n=="No confirmed PinMAME use"||n=="No unambiguous static game ID")?"Unknown":"Review";
+  if(Hard)return "Review";
+  if(Notes.Count>0&&Ops.Count==0)return Notes.All(n=>n=="No confirmed PinMAME use"||n=="No unambiguous static game ID")?"Unknown":"Review";
   if(Ops.Count==0)return "Current";
   if(Ops.All(i=>i.Kind=="Alias"))return "Alias";
   if(Ops.All(i=>new[]{"vni","serum"}.Any(d=>i.To.StartsWith(Path.Combine(Folder,d)+"\\",StringComparison.OrdinalIgnoreCase))))return "Color";
   return "Ready";
  }}
  public void Warn(string s){if(!Notes.Contains(s))Notes.Add(s);}
+ public void WarnHard(string s){Hard=true;Warn(s);}
 }
 public class Engine {
- public string Tables,Shared,Music;
+ public string Tables,Shared,Music,VpxRoot,PinUp;
  public bool FlagMissingRom=true;
+ public bool AddScreenRes;
  public List<Plan> Plans=new List<Plan>();
  public List<string> Messages=new List<string>();
  public static readonly StringComparer CI=StringComparer.OrdinalIgnoreCase;
@@ -75,8 +79,11 @@ public class Engine {
    catch(FileNotFoundException){}catch(DirectoryNotFoundException){}
   }return true;
  }
- public Engine(string tables,string shared,string music,bool flagMissingRom=true){
-  Tables=Path.GetFullPath(tables);Shared=Path.GetFullPath(shared);Music=music;FlagMissingRom=flagMissingRom;
+ public Engine(string tables,string shared,string music,bool flagMissingRom=true,bool addScreenRes=false){
+  Tables=Path.GetFullPath(tables);Shared=Path.GetFullPath(shared);Music=music;FlagMissingRom=flagMissingRom;AddScreenRes=addScreenRes;
+  VpxRoot=Directory.GetParent(Tables)==null?Tables:Directory.GetParent(Tables).FullName;
+  if(String.IsNullOrWhiteSpace(Music)&&Directory.Exists(J(VpxRoot,"Music")))Music=J(VpxRoot,"Music");
+  foreach(string c in new[]{J(VpxRoot,"..","PinUPSystem"),J(VpxRoot,"PinUPSystem"),@"C:\PinUPSystem"}){string full=Path.GetFullPath(c);if(Directory.Exists(full)){PinUp=full;break;}}
   if(String.IsNullOrWhiteSpace(tables)||String.IsNullOrWhiteSpace(shared))throw new Exception("Choose both folders.");if(!Directory.Exists(Tables)||!Directory.Exists(Shared)||!Directory.Exists(J(Shared,"roms")))throw new Exception("Select your Tables folder and the shared emulator folder containing roms.");
   if(!Safe(Tables)||!Safe(Shared)||CI.Equals(Tables,Shared))throw new Exception("Use separate physical folders without junctions.");
   foreach(string f in new[]{J(Shared,"VPMAlias.txt"),J(Shared,"alias.txt"),J(Shared,"..","VPMAlias.txt")}.Distinct(CI)){
@@ -107,11 +114,8 @@ public class Engine {
  }
  void FileOp(Plan p,string src,string relative,string val=null){
   string dest=J(p.Folder,relative);
+  if(dest.Length>=260){p.Warn("Path too long for Windows (260 limit), skipped: "+relative+" - shorten the table folder name");return;}
   if(File.Exists(dest)){if(!Safe(dest))p.Warn("Linked destination: "+relative);p.Present.Add(dest);p.Kept++;return;}
-  // Windows caps a full path at 260 characters (248 for the folder part).
-  // Say so plainly at scan time instead of dying mid-copy with the raw
-  // .NET error. The table pauses until the path is shortened.
-  if(dest.Length>=260||Path.GetDirectoryName(dest).Length>=248){p.Warn("SOME FILE PATHS ARE TOO LONG ("+dest.Length+" characters, limit 260). Shorten the table folder name or move Tables to a shorter root, then rescan. Not copied: "+relative);return;}
   if(p.Ops.Any(o=>CI.Equals(o.To,dest)))return;
   if(Directory.Exists(dest)||!Safe(dest)||src!=null&&!Safe(src)){p.Warn("Path conflict or link: "+relative);return;}
   if(src!=null&&!File.Exists(src))return;
@@ -128,6 +132,53 @@ public class Engine {
   foreach(string d in Directory.GetDirectories(from)){
    if(CI.Equals(Path.GetFileName(d),"Backup"))continue;
    if(deep)Pack(p,d,J(to,Path.GetFileName(d)),type,depth+1,deep);
+  }
+ }
+ void PackAll(Plan p,string from,string to,int depth=0){
+  if(!Directory.Exists(from)||!Safe(from)||depth>10)return;
+  foreach(string f in Directory.GetFiles(from))FileOp(p,f,J(to,Path.GetFileName(f)));
+  foreach(string d in Directory.GetDirectories(from)){if(CI.Equals(Path.GetFileName(d),"Backup"))continue;PackAll(p,d,J(to,Path.GetFileName(d)),depth+1);}
+ }
+ void Generic(Plan p,string file,string s,string id){
+  string stem=Path.GetFileNameWithoutExtension(file);
+  foreach(string ext in new[]{".directb2s",".ini",".pov"})FileOp(p,J(Tables,stem+ext),stem+ext);
+  foreach(string ext in new[]{".directb2s.bak",".directb2s.disabled"}){
+   string src=J(Tables,stem+ext);
+   if(File.Exists(src)&&Safe(src)){try{if(File.ReadAllText(src).TrimStart().StartsWith("<"))FileOp(p,src,stem+".directb2s");}catch{}}
+  }
+  FileOp(p,J(VpxRoot,"POV",stem+".pov"),stem+".pov");
+  foreach(string kind in new[]{"UltraDMD","FlexDMD"}){
+   PackAll(p,J(Tables,stem+"."+kind),stem+"."+kind);
+   PackAll(p,J(VpxRoot,stem+"."+kind),stem+"."+kind);
+  }
+  foreach(Match m in Regex.Matches(s,@"(?i)GetTextFile\s*\(\s*""([^""]+\.vbs)""")){
+   string name=Path.GetFileName(m.Groups[1].Value);
+   if(File.Exists(J(p.Folder,name))){p.Present.Add(J(p.Folder,name));continue;}
+   FileOp(p,J(VpxRoot,"Scripts",name),J("scripts",name));
+  }
+  if(PinUp!=null){
+   foreach(string name in new[]{id,stem}.Where(x=>!String.IsNullOrEmpty(x)).Distinct(CI))
+    PackAll(p,J(PinUp,"PUPVideos",name),J("pupvideos",name));
+   foreach(string mediaRoot in new[]{J(PinUp,"POPMedia","Visual Pinball"),J(PinUp,"POPMedia")}){
+    if(!Directory.Exists(mediaRoot))continue;
+    foreach(string cat in Directory.GetDirectories(mediaRoot))
+     foreach(string f in Directory.GetFiles(cat))
+      if(CI.Equals(Path.GetFileNameWithoutExtension(f),stem)||(!String.IsNullOrEmpty(id)&&CI.Equals(Path.GetFileNameWithoutExtension(f),id)))
+       FileOp(p,f,J("medias",Path.GetFileName(cat),Path.GetFileName(f)));
+   }
+  }
+  if(Regex.IsMatch(s,@"(?i)\b(SaveValue|LoadValue)\b"))FileOp(p,J(VpxRoot,"User","VPReg.stg"),J("user","VPReg.stg"));
+  if(AddScreenRes){
+   string src=File.Exists(J(Tables,"screenres.txt"))?J(Tables,"screenres.txt"):J(VpxRoot,"screenres.txt");
+   FileOp(p,src,"screenres.txt");
+  }
+  foreach(Match m in Regex.Matches(s,@"(?im)^[ \t]*(?:Call[ \t]+)?PlayMusic\b([^\r\n']*)")){
+   var song=Regex.Match(m.Groups[1].Value,@"^\s*\(?\s*""([^""]+)""\s*(?:\)|,|$)");
+   string track=song.Groups[1].Value.Replace('/','\\');
+   if(!song.Success||track.Split('\\').Any(n=>n==""||n=="."||n==".."||n.EndsWith(" ")||n.EndsWith(".")||n.IndexOfAny(Path.GetInvalidFileNameChars())>=0)||!Regex.IsMatch(track,@"(?i)\.(mp3|ogg|wav|flac)$")){p.Warn("Review dynamic music");continue;}
+   if(File.Exists(J(p.Folder,"music",track))){p.Present.Add(J(p.Folder,"music",track));continue;}
+   if(String.IsNullOrEmpty(Music)||!File.Exists(J(Music,track)))p.Warn("Missing music: "+track);
+   else FileOp(p,J(Music,track),J("music",track));
   }
  }
  void LocalRomsPresent(Plan p){
@@ -202,11 +253,11 @@ public class Engine {
  public void Inspect(Plan p,string file){
   if(!Safe(file))throw new Exception("Linked table skipped");
   string side=Path.ChangeExtension(file,".vbs");
-  if(File.Exists(side)){p.Warn("External VBS override. Review manually.");return;}
-  string s=Reader.Script(file);
+  string s=File.Exists(side)&&Safe(side)?File.ReadAllText(side):Reader.Script(file);
   var ids=ScanGameIds(s);
-  if(ids.Dynamic){p.Warn("Dynamic game selection");return;}
-  if(ids.Values.Count>1){p.Warn("Multiple game IDs");return;}
+  Generic(p,file,s,ids.Values.Count==1?ids.Values[0]:"");
+  if(ids.Dynamic){p.WarnHard("Dynamic game selection");return;}
+  if(ids.Values.Count>1){p.WarnHard("Multiple game IDs");return;}
   if(ids.Values.Count==0){
    LocalRomsPresent(p);
    if(ids.PinMame&&p.Present.Count==0)p.Warn("No unambiguous static game ID");
@@ -214,7 +265,7 @@ public class Engine {
   }
   p.Id=ids.Values[0];
   if(!Valid(p.Id)){p.Warn("No unambiguous static game ID");return;}
-  if(Regex.IsMatch(s,@"(?im)^[^'\r\n]*(?:Spike2UseVPMU\s*=\s*(?:True|1)|spike2\.vbs|VPMUnleashed)")){p.Warn("VPMU / Spike 2. Separate setup required.");return;}
+  if(Regex.IsMatch(s,@"(?im)^[^'\r\n]*(?:Spike2UseVPMU\s*=\s*(?:True|1)|spike2\.vbs|VPMUnleashed)")){p.WarnHard("VPMU / Spike 2. Separate setup required.");return;}
   if(!ids.PinMame){
    // Only a cGameName and/or a display identifier. No PinMAME use was
    // confirmed, so there is no ROM to look for and nothing to flag.
@@ -223,20 +274,20 @@ public class Engine {
   }
   string a=J(p.Folder,"pinmame","alias.txt");
   p.Rom=mapping.ContainsKey(p.Id)?mapping[p.Id]:p.Id;
-  if(p.Rom==""||mapping.ContainsKey(p.Rom)&&!CI.Equals(p.Rom,p.Id)){p.Warn("Check shared alias");return;}
+  if(p.Rom==""||mapping.ContainsKey(p.Rom)&&!CI.Equals(p.Rom,p.Id)){p.WarnHard("Check shared alias");return;}
   bool alias=!CI.Equals(p.Id,p.Rom);
   if(File.Exists(a)){
    if(!Safe(a)){p.Warn("Alias file is a link");return;}
    var pairs=File.ReadAllLines(a).Where(l=>l.Trim()!="").Select(l=>l.Split(',').Select(x=>x.Trim()).ToArray()).ToArray();
    if(pairs.Length!=1||pairs[0].Length!=2||!CI.Equals(pairs[0][0],p.Id)||!Valid(pairs[0][1])||alias&&!CI.Equals(pairs[0][1],p.Rom)){
-    p.Warn("Inspect local alias.txt. Existing file preserved.");return;
+    p.WarnHard("Inspect local alias.txt. Existing file preserved.");return;
    }
    p.Rom=pairs[0][1];alias=!CI.Equals(p.Id,p.Rom);
   }
   string archive=J("roms",p.Rom+".zip"),local=J(p.Folder,"pinmame",archive);
   string source=J(Shared,archive);
   if(!File.Exists(local)&&!File.Exists(source)){if(FlagMissingRom)p.Warn("Missing "+archive);return;}
-  if(alias&&!File.Exists(a)&&File.Exists(J(Shared,"roms",p.Id+".zip"))){p.Warn("Both an alias and a direct ROM exist");return;} string selected=File.Exists(local)?local:source;
+  if(alias&&!File.Exists(a)&&File.Exists(J(Shared,"roms",p.Id+".zip"))){p.WarnHard("Both an alias and a direct ROM exist");return;} string selected=File.Exists(local)?local:source;
   if(!Safe(selected)||new FileInfo(selected).Length==0){p.Warn("Empty or linked ROM");return;}
   foreach(string folder in new[]{"pinmame","pinmame\\roms","pinmame\\nvram","pinmame\\cfg","altsound","medias","music","serum","vni"}){
    string path=J(p.Folder,folder);
@@ -245,33 +296,34 @@ public class Engine {
   }
   FileOp(p,source,J("pinmame",archive));
   if(alias)FileOp(p,null,@"pinmame\alias.txt",p.Id+","+p.Rom);
-  foreach(string kind in new[]{"nvram","cfg"}){
-   string name=p.Id+(kind=="cfg"?".cfg":".nv");
-   FileOp(p,J(Shared,kind,name),J("pinmame",kind,name));
+  foreach(string nm in new[]{p.Id,p.Rom}.Distinct(CI)){
+   foreach(string kind in new[]{"nvram","cfg"}){
+    string name=nm+(kind=="cfg"?".cfg":".nv");
+    FileOp(p,J(Shared,kind,name),J("pinmame",kind,name));
+   }
+   string samples=J(Shared,"samples");
+   if(Directory.Exists(samples))foreach(string f in Directory.GetFiles(samples,nm+".*"))FileOp(p,f,J("pinmame","samples",Path.GetFileName(f)));
   }
   string id=p.Id;
-  Pack(p,J(Shared,"altsound",id),J("altsound",id),@"^\.(csv|ini|txt|wav|mp3|ogg|flac|xml|json|aiff|aif)$");
+  if(Directory.Exists(J(p.Folder,"altsound",id))&&Directory.GetFiles(J(p.Folder,"altsound",id)).Length>0){foreach(string f in Directory.GetFiles(J(p.Folder,"altsound",id)))p.Present.Add(f);}
+  else foreach(string nm in new[]{id,p.Rom}.Distinct(CI))Pack(p,J(Shared,"altsound",nm),J("pinmame","altsound",id),@"^\.(csv|ini|txt|wav|mp3|ogg|flac|xml|json|aiff|aif)$");
   foreach(string kind in new[]{"serum","vni"}){
-   string filter=kind=="serum"?@"^\.crom[a-z]*$":@"^\.(pal|vni)$";
+   string filter=kind=="serum"?@"^\.(crom[a-z]*|crz)$":@"^\.(pal|vni)$";
    string legacy=J(p.Folder,"pinmame","altcolor",id);
    if(Directory.Exists(legacy)&&Directory.GetFiles(legacy).Any(f=>Regex.IsMatch(Path.GetExtension(f).ToLowerInvariant(),filter))){
     foreach(string f in Directory.GetFiles(legacy))p.Present.Add(f);
    }else{
-    Pack(p,J(p.Folder,"altcolor",id),J(kind,id),filter,0,false);
-    Pack(p,J(Shared,kind,id),J(kind,id),filter,0,false);
-    Pack(p,J(Shared,"altcolor",id),J(kind,id),filter,0,false);
+    foreach(string nm in new[]{id,p.Rom}.Distinct(CI)){
+     Pack(p,J(p.Folder,"altcolor",nm),J(kind,id),filter,0,false);
+     Pack(p,J(Shared,kind,nm),J(kind,id),filter,0,false);
+     Pack(p,J(Shared,"altcolor",nm),J(kind,id),filter,0,false);
+    }
    }
   }
   string color=J(Shared,"altcolor",id);
   if(Directory.Exists(color)&&Safe(color)&&Directory.GetFiles(color,"*.pac").Length>0)p.Warn("PAC color needs manual review");
-  foreach(Match m in Regex.Matches(s,@"(?im)^[ \t]*(?:Call[ \t]+)?PlayMusic\b([^\r\n']*)")){
-   var song=Regex.Match(m.Groups[1].Value,@"^\s*\(?\s*""([^""]+)""\s*(?:\)|,|$)");
-   string track=song.Groups[1].Value.Replace('/','\\');
-   if(!song.Success||track.Split('\\').Any(n=>n==""||n=="."||n==".."||n.EndsWith(" ")||n.EndsWith(".")||n.IndexOfAny(Path.GetInvalidFileNameChars())>=0)||!Regex.IsMatch(track,@"(?i)\.(mp3|ogg|wav|flac)$")){p.Warn("Review dynamic music");continue;}
-   if(File.Exists(J(p.Folder,"music",track))){p.Present.Add(J(p.Folder,"music",track));continue;}
-   if(String.IsNullOrEmpty(Music)||!File.Exists(J(Music,track)))p.Warn("Missing music: "+track);
-   else FileOp(p,J(Music,track),J("music",track));
-  }
+  foreach(string nm in new[]{id,p.Rom}.Distinct(CI))Pack(p,J(Shared,"altcolor",nm),J("pinmame","altcolor",id),@"^\.(?!pal$|vni$|crom|crz$|pac$).+$",0,false);
+
  }
 
 
@@ -281,12 +333,9 @@ public class Engine {
   if(!target.StartsWith(Path.GetFullPath(p.Folder)+"\\",StringComparison.OrdinalIgnoreCase)||!Safe(target))throw new Exception("Destination changed or linked");
   if(op.Kind=="Folder"){Directory.CreateDirectory(target);return "Folder ready";}
   if(File.Exists(target))return "Already exists";
-  if(target.Length>=260||Path.GetDirectoryName(target).Length>=248)throw new Exception("SOME FILE PATHS ARE TOO LONG ("+target.Length+" characters, limit 260). Shorten the table folder name or move Tables to a shorter root, then rescan.");
   if(op.From!=null&&(!Safe(op.From)||new FileInfo(op.From).Length!=op.Size))throw new Exception("Source changed");
   Directory.CreateDirectory(Path.GetDirectoryName(target));
-  // Short temp name in the same folder: appending a full GUID to the target
-  // name pushed near-limit paths over 260 even when the final path fit.
-  string temp=J(Path.GetDirectoryName(target),".vpxmig-"+Guid.NewGuid().ToString("N").Substring(0,8)+".tmp");
+  string temp=Path.Combine(Path.GetDirectoryName(target),"~"+Guid.NewGuid().ToString("N").Substring(0,6)+".tmp");
   using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write)){
    if(op.From!=null){using(var input=File.OpenRead(op.From))input.CopyTo(output);}
    else{byte[] data=Encoding.ASCII.GetBytes(op.Value);output.Write(data,0,data.Length);}
@@ -305,7 +354,6 @@ public class Engine {
   }
   string final=J(parent,"VPinMAME-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,6));
   string part=final+".incomplete";
-  if(part.Length>=248)throw new IOException("Backup path too long for Windows ("+part.Length+" characters, limit 248 for folders). Choose a shorter backup folder, like C:\\VPX-Backup, then try again.");
   var folders=new Stack<string>();folders.Push(Shared);
   var files=new List<string>();long bytes=0;
   while(folders.Count>0){
@@ -369,6 +417,7 @@ public class Helper : Form {
  string summary="";
  bool busy;
  CheckBox backup;
+ CheckBox screenRes;
  Control Add(Control c,int x,int y,int w,int h,string s){
   c.SetBounds(x,y,w,h);c.Text=s;Controls.Add(c);return c;
  }
@@ -400,9 +449,9 @@ public class Helper : Form {
   return t;
  }
  public Helper(){
-  Text="VPXVRC Tool   /   VPX Migration Assistant   0.27 preview";
+  Text="VPXVRC Tool   /   VPX Migration Assistant   0.28 beta";
   try{string ip=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"icon.ico");if(File.Exists(ip))Icon=new Icon(ip);}catch{}
-  Font=new Font("Segoe UI",10);ClientSize=new Size(1130,713);AutoScroll=true;
+  Font=new Font("Segoe UI",10);ClientSize=new Size(1130,725);AutoScroll=true;
   BackColor=Color.FromArgb(16,35,53);ForeColor=Color.White;
   Add(new Label(),20,10,800,34,"VPX    /    Preview your table folders").Font=new Font("Segoe UI",16,FontStyle.Bold);
   tables=PathBox(52,"Tables",@"C:\VPX\Tables");
@@ -478,9 +527,11 @@ public class Helper : Form {
   };
   dest.BeforeExpand+=delegate(object sender,TreeViewCancelEventArgs e){try{LoadChildren(e.Node);}catch(Exception ex){status.Text=ex.Message;e.Cancel=true;}};
   status=(Label)Add(new Label(),20,567,1090,48,"Choose your folders above, then scan. Scanning changes nothing.");
-  backup=(CheckBox)Add(new CheckBox(),20,624,705,32,"Back up shared PinMAME before copying. Originals stay in place.");backup.Checked=true;StyleToggle(backup,Color.Firebrick);
-  copy=Btn(760,622,350,"Review copy",Copy);copy.Enabled=false;copy.BackColor=Color.FromArgb(0,150,150);
-  Add(new Label(),20,669,1070,30,"Only checked tables can change, after review. Right-click or double-click any item to open its location. No files are moved or replaced.");
+  screenRes=(CheckBox)Add(new CheckBox(),20,612,705,28,"Also add screenres.txt to each table folder (stops the VPX 10.9 warning)");screenRes.Checked=false;StyleToggle(screenRes,Color.SeaGreen);
+  screenRes.CheckedChanged+=delegate{if(engine!=null)status.Text="screenres.txt option changed. Scan again to apply it.";};
+  backup=(CheckBox)Add(new CheckBox(),20,644,705,32,"Back up shared PinMAME before copying. Originals stay in place.");backup.Checked=true;StyleToggle(backup,Color.Firebrick);
+  copy=Btn(760,640,350,"Review copy",Copy);copy.Enabled=false;copy.BackColor=Color.FromArgb(0,150,150);
+  Add(new Label(),20,685,1070,30,"Only checked tables can change, after review. Right-click or double-click any item to open its location. No files are moved or replaced.");
   FormClosing+=delegate(object o,FormClosingEventArgs e){e.Cancel=busy;};
  }
  void AddOpenLocation(TreeView t){
@@ -637,7 +688,7 @@ public class Helper : Form {
  void Scan(){
   checkedPlans.Clear();ResetView();search.Clear();engine=null;report="";summary="";Lock(true);
   try{
-   var e=new Engine(tables.Text.Trim(),shared.Text.Trim(),music.Text.Trim(),flagMissing.Checked);
+   var e=new Engine(tables.Text.Trim(),shared.Text.Trim(),music.Text.Trim(),flagMissing.Checked,screenRes.Checked);
    e.Scan(delegate(string name){status.Text="Reading "+name;Application.DoEvents();});
    engine=e;
    int need=e.Plans.Count(p=>p.Status=="Ready"||p.Status=="Color"||p.Status=="Alias");
